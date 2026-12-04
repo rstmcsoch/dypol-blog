@@ -432,8 +432,9 @@ async function explicitPublish(
 async function topicIdsOf(articleId: string, primaryCategoryId: string): Promise<string[]> {
   try {
     const sql = await getSql();
-    const rows = await sql<{ category_id: string }>`select category_id from article_topics where article_id = ${articleId} order by rowid`;
-    const ids = rows.map((r) => r.category_id);
+    // Sorted in JS, not `order by rowid` (avoids a billed temp sort in D1).
+    const rows = await sql<{ category_id: string; r: number }>`select category_id, rowid as r from article_topics where article_id = ${articleId}`;
+    const ids = rows.sort((a, b) => Number(a.r) - Number(b.r)).map((r) => r.category_id);
     return ids.length ? [primaryCategoryId, ...ids.filter((id) => id !== primaryCategoryId)] : [primaryCategoryId];
   } catch {
     return [primaryCategoryId];
@@ -451,10 +452,11 @@ async function topicLabelsOf(articleIds: string[]): Promise<Map<string, string[]
     for (let start = 0; start < articleIds.length; start += 50) {
       const chunk = articleIds.slice(start, start + 50);
       const placeholders = chunk.map((_, i) => `$${i + 1}`).join(", ");
-      const links = await sql.query<{ article_id: string; category_id: string }>(
-        `select article_id, category_id from article_topics where article_id in (${placeholders}) order by rowid`,
+      const links = await sql.query<{ article_id: string; category_id: string; r: number }>(
+        `select article_id, category_id, rowid as r from article_topics where article_id in (${placeholders})`,
         chunk,
       );
+      links.sort((a, b) => Number(a.r) - Number(b.r));
       for (const link of links) {
         const list = out.get(link.article_id) ?? [];
         const label = labelOf.get(link.category_id);
