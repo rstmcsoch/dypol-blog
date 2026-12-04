@@ -75,8 +75,9 @@ export async function ensureContent(): Promise<void> {
 
 async function seedIfEmpty(): Promise<void> {
   await withTransaction(async (sql) => {
-    const existing = await sql<{ n: number }>`select count(*)::int as n from articles`;
-    if (Number(existing[0]?.n ?? 0) > 0) {
+    // Existence only: `limit 1` reads 1 row instead of counting every article (D1 rows_read).
+    const existing = await sql<{ n: number }>`select 1 as n from articles limit 1`;
+    if (existing.length > 0) {
       const settings = await sql`select id from site_settings where id = 'site'`;
       if (settings.length === 0) {
         await sql`insert or ignore into site_settings (id, data) values ('site', ${JSON.stringify(site)}::jsonb)`;
@@ -180,13 +181,16 @@ async function topicMap(sql: Sql, ids: string[]): Promise<Map<string, string[]>>
     const perChunk = await Promise.all(
       chunks.map((chunk) => {
         const placeholders = chunk.map((_, index) => `$${index + 1}`).join(", ");
-        return sql.query<{ article_id: string; category_id: string }>(
-          `select article_id, category_id from article_topics where article_id in (${placeholders}) order by rowid`,
+        // D1 rows_read: `order by rowid` added a temp B-tree sort that D1 bills as extra
+        // rows read (measured 428 vs 264 rows for 50 ids). Fetch rowid and sort here
+        // instead: same insertion order per article, index-only read.
+        return sql.query<{ article_id: string; category_id: string; r: number }>(
+          `select article_id, category_id, rowid as r from article_topics where article_id in (${placeholders})`,
           chunk,
         );
       }),
     );
-    const links = perChunk.flat();
+    const links = perChunk.flat().sort((a, b) => Number(a.r) - Number(b.r));
     for (const link of links) {
       const list = map.get(link.article_id) ?? [];
       list.push(link.category_id);
