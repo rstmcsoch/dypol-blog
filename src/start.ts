@@ -58,13 +58,7 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
     return oauth.authorizationServerMetadata(request);
   }
   let result = await next();
-  const headers = result.response.headers;
-  // t140: only the canonical host is indexable. Version / branch preview
-  // hosts (*-blog.dypol.workers.dev etc.) get noindex on every response.
-  if (reqUrl.hostname.endsWith(".workers.dev") && reqUrl.hostname !== "blog.dypol.workers.dev") {
-    try { headers.set("x-robots-tag", "noindex, nofollow"); } catch { /* immutable headers */ }
-  }
-  const type = headers.get("content-type") ?? "";
+  const type = result.response.headers.get("content-type") ?? "";
   if (type.includes("text/html") && request.method === "GET" && isCmpPath(path) && Rewriter) {
     // t161: the certified consent tool's head code goes first in <head>
     // (right after <meta charset>), ahead of every other script, ad hint and
@@ -91,6 +85,14 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
       result = { ...result, response: transferResponseBodyOwnership(result.response, response) };
     }
   }
+  // Use the response actually returned: the head-code injection above swaps in a
+  // rewritten response, so headers set on the pre-rewrite one would be lost.
+  const headers = result.response.headers;
+  // t140: only the canonical host is indexable. Version / branch preview
+  // hosts (*-blog.dypol.workers.dev etc.) get noindex on every response.
+  if (reqUrl.hostname.endsWith(".workers.dev") && reqUrl.hostname !== "blog.dypol.workers.dev") {
+    try { headers.set("x-robots-tag", "noindex, nofollow"); } catch { /* immutable headers */ }
+  }
   if (type.includes("text/html")) {
     // Admin, preview and auth pages must never be cached. Public pages get a
     // short shared cache so they stay fast while settings changes still show
@@ -113,8 +115,8 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
     // injected, so set the event-preview headers on the response actually returned.
     if (!privatePath && new URL(request.url).searchParams.has("event")) {
       try {
-        result.response.headers.set("cache-control", "no-store");
-        result.response.headers.set("x-robots-tag", "noindex");
+        headers.set("cache-control", "no-store");
+        headers.set("x-robots-tag", "noindex");
       } catch {
         /* immutable headers */
       }
