@@ -383,7 +383,22 @@ function byNewest(a: Article, b: Article): number {
   return Date.parse(b.publishedAt ?? "") - Date.parse(a.publishedAt ?? "");
 }
 
-async function catalog(): Promise<{ articles: Article[]; categories: Category[]; tags: Tag[]; site: SiteConfig }> {
+type Catalog = { articles: Article[]; categories: Category[]; tags: Tag[]; site: SiteConfig };
+
+/**
+ * Admin, preview and MCP reads. D1 rows_read: these used to reload the whole catalog
+ * (every article + topic/tag/media chunk) on every call — several times per MCP tool
+ * call. They now share the in-isolate catalog entry with public pages, revalidated
+ * against content_version on every call with no memo (freshToken), so any content
+ * write from any isolate is seen immediately; unchanged content costs one 1-row read.
+ * Callers must treat the result as read-only (copy an article before changing it).
+ */
+async function catalog(): Promise<Catalog> {
+  const sql = await getSql();
+  return cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), freshToken: true });
+}
+
+async function loadCatalog(): Promise<Catalog> {
   await ensureContent();
   const sql = await getSql();
   // Run the independent catalog reads concurrently (see loadArticles note).
@@ -427,7 +442,7 @@ function nextScheduledMs(articles: Article[]): number | null {
 async function publicCatalog(): Promise<Awaited<ReturnType<typeof catalog>>> {
   try {
     const sql = await getSql();
-    return await cachedRead("catalog", sql, catalog, { expiresAt: (d) => nextScheduledMs(d.articles) });
+    return await cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles) });
   } catch (error) {
     console.error("[content] D1 unavailable, serving built-in content.", error);
     return staticCatalog();
@@ -1094,8 +1109,9 @@ export async function adminEditor(id: string | null) {
   const media = library
     ? (await library.list()).map((item) => ({ id: item.id, filename: item.filename, alt: item.alt }))
     : [];
-  const article = id ? (data.articles.find((item) => item.id === id) ?? null) : null;
-  if (article) article.aiEditAllowed = (await aiEditGrantIds()).has(article.id);
+  const found = id ? (data.articles.find((item) => item.id === id) ?? null) : null;
+  // Copy: the catalog is a shared cached value.
+  const article = found ? { ...found, aiEditAllowed: (await aiEditGrantIds()).has(found.id) } : null;
   const provenance = article
     ? await loadArticleProvenance(article.id, { publishedAt: article.publishedAt, status: article.status })
     : { created: null, published: null, publishedAt: null, status: "draft" };
@@ -1591,10 +1607,10 @@ export type AiArticleAccess = { article: Article; ownerProfileId: string | null;
 
 async function loadAiArticle(articleId: string): Promise<{ article: Article; ownerProfileId: string | null }> {
   const data = await catalog();
-  const article = data.articles.find((a) => a.id === articleId);
-  if (!article) throw new ContentError("That article no longer exists.", 404);
+  const found = data.articles.find((a) => a.id === articleId);
+  if (!found) throw new ContentError("That article no longer exists.", 404);
   const grants = await aiEditGrantIds();
-  article.aiEditAllowed = grants.has(article.id);
+  const article = { ...found, aiEditAllowed: grants.has(found.id) };
   const sql = await getSql();
   return { article, ownerProfileId: await aiOwnerProfileId(sql, articleId) };
 }
@@ -1670,8 +1686,7 @@ export async function updateArticleForAi(articleId: string, patch: AiArticlePatc
     intent: "save",
   });
   const data = await catalog();
-  const updated = data.articles.find((a) => a.id === saved.id) ?? article;
-  updated.aiEditAllowed = article.aiEditAllowed;
+  const updated = { ...(data.articles.find((a) => a.id === saved.id) ?? article), aiEditAllowed: article.aiEditAllowed };
   return { article, ownerProfileId, viaGrant, updated };
 }
 

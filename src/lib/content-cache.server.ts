@@ -18,7 +18,7 @@
  */
 import type { Sql } from "./db";
 
-const CONTENT_TABLES = "articles|article_tags|article_topics|categories|tags|site_settings|pages|media|redirects|ads_settings|automation_profiles|special_article_state|special_article_versions";
+const CONTENT_TABLES = "articles|article_tags|article_topics|categories|tags|site_settings|pages|media|redirects|ads_settings|automation_profiles|special_article_state|special_article_versions|automation_submissions";
 const CONTENT_WRITE = new RegExp(
   `^\\s*(?:insert|update|delete|replace)\\b(?:\\s+or\\s+\\w+)?(?:\\s+into|\\s+from)?\\s+["\`]?(?:${CONTENT_TABLES})["\`]?(?=[\\s(]|$)`,
   "i",
@@ -62,9 +62,9 @@ export async function noteContentWrite(bump?: () => Promise<unknown>): Promise<v
   }
 }
 
-async function remoteToken(sql: Sql): Promise<string | null> {
+async function remoteToken(sql: Sql, fresh = false): Promise<string | null> {
   const now = Date.now();
-  if (tokenMemo && now - tokenMemo.at < TOKEN_MEMO_MS) return tokenMemo.v;
+  if (!fresh && tokenMemo && now - tokenMemo.at < TOKEN_MEMO_MS) return tokenMemo.v;
   let v: string | null;
   try {
     const rows = await sql.query<{ v: number }>("select v from content_version where id = 1");
@@ -83,12 +83,14 @@ export type CachedReadOptions<T> = {
   ttlMs?: number;
   /** Absolute expiry derived from the value (e.g. next scheduled publish), or null. */
   expiresAt?: (value: T) => number | null;
+  /** Always re-read content_version (skip the 1 s memo) — for admin/MCP read-after-write. */
+  freshToken?: boolean;
 };
 
 export async function cachedRead<T>(key: string, sql: Sql, load: () => Promise<T>, options: CachedReadOptions<T> = {}): Promise<T> {
   const verify = options.verify ?? true;
   const gen = localGeneration;
-  const token = verify ? await remoteToken(sql) : null;
+  const token = verify ? await remoteToken(sql, options.freshToken === true) : null;
   const now = Date.now();
   const hit = entries.get(key);
   if (hit && hit.gen === gen && hit.token === token && now < hit.expiresAt) return hit.value as T;
