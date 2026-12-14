@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "node scripts/with-app-env.mjs vite dev --host 0.0.0.0 --port 8080",
-    "build": "node scripts/with-app-env.mjs vite build && node scripts/obfuscate-client.mjs",
+    "build": "node scripts/with-app-env.mjs vite build && node scripts/verify-bundle-hardening.mjs dist/client",
     "db:migrate": "wrangler d1 migrations apply DB --local",
     "build:dev": "NO_OBFUSCATE=1 node scripts/with-app-env.mjs vite build --mode development",
     "preview": "npm run build && wrangler dev",
