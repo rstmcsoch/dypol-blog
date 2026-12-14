@@ -58,3 +58,30 @@ test("cachedRead reuses until the shared version or a local write changes", asyn
   await cachedRead("z", sql, async () => { nulls++; return null; });
   assert.equal(nulls, 2);
 });
+
+test("cachedRead shares one load between concurrent reads of the same request only", async () => {
+  resetContentCache();
+  const sql = fakeSql({ v: 7 });
+  let loads = 0;
+  const slow = async () => {
+    loads += 1;
+    await new Promise((r) => setTimeout(r, 20));
+    return { n: loads };
+  };
+  const request = {};
+  const [a, b, c] = await Promise.all([
+    cachedRead("cat", sql, slow, { scope: request }),
+    cachedRead("cat", sql, slow, { scope: request }),
+    cachedRead("cat", sql, slow, { scope: request }),
+  ]);
+  assert.equal(loads, 1);
+  assert.equal(a, b);
+  assert.equal(b, c);
+  // Another request never awaits this request's promise: it loads itself while cold…
+  resetContentCache();
+  await Promise.all([cachedRead("cat", sql, slow, { scope: {} }), cachedRead("cat", sql, slow, { scope: {} })]);
+  assert.equal(loads, 3);
+  // …and reuses the plain cached value once warm.
+  await cachedRead("cat", sql, slow, { scope: {} });
+  assert.equal(loads, 3);
+});

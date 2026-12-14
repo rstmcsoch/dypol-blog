@@ -9,7 +9,7 @@ import { STANDARD_PAGES, standardPage } from "./pages-seed";
 import { related as relatedArticles, resolveBlocks } from "./blocks";
 import type { Article, ArticleBlock, Category, CoverImage, PublicationStatus, SiteConfig, Tag } from "./types";
 import { articlePath } from "./types";
-import { byUpdatedDesc, linkRows, sitemapArticlesFrom, type SitemapArticle, type SitemapRow } from "./targeted-reads.ts";
+import { applyCovers, byUpdatedDesc, coverIdsIn, linkRows, sitemapArticlesFrom, type CoverMeta, type SitemapArticle, type SitemapRow } from "./targeted-reads.ts";
 import { blockPlainText, blocksPlainText } from "./block-text.ts";
 import { stripCreditsAndSources } from "../lib/automation/body.ts";
 import { inlinePlain } from "../lib/inline-markdown.ts";
@@ -235,7 +235,7 @@ export const RESOLVED_AUTHOR_SQL = `coalesce(nullif(trim(author_name), ''), (
     else (select nullif(trim(p.author_name), '') from automation_profiles p where p.id = s.profile_id) end
   from automation_submissions s where s.article_id = articles.id order by s.created_at limit 1))`;
 
-async function loadArticles(sql: Sql, where = "", params: unknown[] = []): Promise<Article[]> {
+async function loadArticles(sql: Sql, where = "", params: unknown[] = [], options: { covers?: boolean } = {}): Promise<Article[]> {
   await sweepDueScheduled(sql);
   let rows: ArticleRow[];
   try {
@@ -276,7 +276,14 @@ async function loadArticles(sql: Sql, where = "", params: unknown[] = []): Promi
   const ids = rows.map((row) => row.id);
   // Independent lookups run together: each D1 round-trip is a network hop,
   // so serial awaits were the article page's main server-side cost (t56).
-  const [tags, topics, covers, specials] = await Promise.all([tagMap(sql, ids), topicMap(sql, ids), coverMetaMap(sql, rows), specialMap(sql, ids.length)]);
+  // Public pages skip covers here (options.covers === false) and fill only the covers a
+  // payload shows (withCovers), instead of reading the whole media table per cold load.
+  const [tags, topics, covers, specials] = await Promise.all([
+    tagMap(sql, ids),
+    topicMap(sql, ids),
+    options.covers === false ? Promise.resolve(new Map<string, CoverMeta>()) : coverMetaMap(sql, rows),
+    specialMap(sql, ids.length),
+  ]);
   return rows.map((row) => {
     const cover = row.cover_media_id ? covers.get(row.cover_media_id) : undefined;
     const article = mapArticle(row, tags.get(row.id) ?? [], topics.get(row.id) ?? [], cover?.alt ?? null);
@@ -321,10 +328,11 @@ async function specialMap(sql: Sql, count: number): Promise<Map<string, { words:
  * media id -> stored alt text and served-image facts (t147: version token for
  * immutable URLs, real dimensions). Never throws (older DBs fall back to titles).
  */
-type CoverMeta = { alt: string | null; image: CoverImage | null };
 async function coverMetaMap(sql: Sql, rows: ArticleRow[]): Promise<Map<string, CoverMeta>> {
+  return coverMetaFor(sql, [...new Set(rows.map((r) => r.cover_media_id).filter((v): v is string => Boolean(v)))]);
+}
+async function coverMetaFor(sql: Sql, mediaIds: string[]): Promise<Map<string, CoverMeta>> {
   const map = new Map<string, CoverMeta>();
-  const mediaIds = [...new Set(rows.map((r) => r.cover_media_id).filter((v): v is string => Boolean(v)))];
   if (mediaIds.length === 0) return map;
   try {
     const base = "id, alt, object_key, hero_key, thumb_key, byte_size, hero_byte_size, thumb_byte_size, width, height";
@@ -402,6 +410,58 @@ async function loadCatalog(): Promise<Catalog> {
   return { articles, categories, tags, site: siteConfig };
 }
 
+/**
+ * D1 rows_read (Dec 14, 2026): the public read model. Same articles, topics, tags,
+ * categories and site as catalog(), minus the media-table read: covers are filled per
+ * payload by withCovers() for the covers actually shown, cached per catalog object
+ * (a new catalog object exists after every content_version bump).
+ */
+async function loadPublicCatalog(): Promise<Catalog> {
+  await ensureContent();
+  const sql = await getSql();
+  const [articles, categories, tags, settings] = await Promise.all([
+    loadArticles(sql, "order by updated_at desc", [], { covers: false }),
+    sql<Category>`select id, slug, label, description from categories order by label asc`,
+    sql<Tag>`select id, slug, label from tags order by label asc`,
+    sql<{ data: SiteConfig | string }>`select data from site_settings where id = 'site'`,
+  ]);
+  const raw = settings[0]?.data;
+  const data: Catalog = { articles, categories, tags, site: normalizeSite(typeof raw === "string" ? JSON.parse(raw) : raw) };
+  leanCatalogs.add(data);
+  return data;
+}
+
+const leanCatalogs = new WeakSet<Catalog>();
+const coverCache = new WeakMap<Catalog, Map<string, CoverMeta | null>>();
+
+/** Fills cover alt/image on every article or card in `payload` (lean public catalogs only). */
+async function withCovers<T>(data: Catalog, payload: T): Promise<T> {
+  if (!leanCatalogs.has(data)) return payload;
+  let cache = coverCache.get(data);
+  if (!cache) {
+    cache = new Map();
+    coverCache.set(data, cache);
+  }
+  const missing = coverIdsIn(payload).filter((id) => !cache.has(id));
+  if (missing.length) {
+    const sql = await getSql();
+    const found = await coverMetaFor(sql, missing);
+    for (const id of missing) cache.set(id, found.get(id) ?? null);
+  }
+  return applyCovers(payload, cache);
+}
+
+/** Current request (TanStack Start), so concurrent loaders of one request share a cold load. */
+async function requestScope(): Promise<object | undefined> {
+  try {
+    const { getRequest } = await import("@tanstack/react-start/server");
+    const request = getRequest() as unknown;
+    return request && typeof request === "object" ? request : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Built-in content shipped with the code. Public pages fall back to it when D1 fails. */
 function staticCatalog(): Awaited<ReturnType<typeof catalog>> {
   return {
@@ -429,8 +489,8 @@ function nextScheduledMs(articles: Article[]): number | null {
  */
 async function publicCatalog(): Promise<Awaited<ReturnType<typeof catalog>>> {
   try {
-    const sql = await getSql();
-    return await cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles) });
+    const [sql, scope] = await Promise.all([getSql(), requestScope()]);
+    return await cachedRead("publicCatalog", sql, loadPublicCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), scope });
   } catch (error) {
     console.error("[content] D1 unavailable, serving built-in content.", error);
     return staticCatalog();
@@ -477,7 +537,7 @@ async function viewCountsWindowed(site: SiteConfig): Promise<WindowedViews> {
   if (!needsViews(site)) return { views: {} };
   const sql = await getSql().catch(() => null);
   if (!sql) return loadViewCounts();
-  return cachedRead("views", sql, () => loadViewCounts(), { verify: false, ttlMs: 60_000 });
+  return cachedRead("views", sql, () => loadViewCounts(), { verify: false, ttlMs: 60_000, scope: await requestScope() });
 }
 
 async function loadViewCounts(): Promise<WindowedViews> {
@@ -624,7 +684,7 @@ export async function readHome(draftSite?: SiteConfig) {
   const site = draftSite ?? { ...data.site, aiDailyPublishLimit: 0 };
   const live = published(data.articles);
   const blocks = resolveBlocks(site.home.blocks, { site, live, categories: data.categories, tags: data.tags, ...(await viewCountsWindowed(site)) }, "home");
-  return { blocks, empty: live.length === 0, site };
+  return { blocks: await withCovers(data, blocks), empty: live.length === 0, site };
 }
 
 /** t115: public listings are paged, 12 per page; null = page out of range (404). */
@@ -641,7 +701,7 @@ export async function readIndex(page = 1) {
   const live = published(data.articles);
   const p = paginate(live, page);
   if (!p) return null;
-  return { site: data.site, articles: p.items, meta: metaFor(p.items, live, data.categories), page: p.page, pages: p.pages, total: p.total, start: p.start };
+  return { site: data.site, articles: await withCovers(data, p.items), meta: metaFor(p.items, live, data.categories), page: p.page, pages: p.pages, total: p.total, start: p.start };
 }
 
 export async function readTopics() {
@@ -667,7 +727,7 @@ export async function readTopic(slug: string, page = 1) {
   const all = published(data.articles);
   const p = paginate(live, page);
   if (!p) return null;
-  return { site: data.site, category, articles: p.items, meta: metaFor(p.items, all, data.categories), page: p.page, pages: p.pages, total: p.total, start: p.start };
+  return { site: data.site, category, articles: await withCovers(data, p.items), meta: metaFor(p.items, all, data.categories), page: p.page, pages: p.pages, total: p.total, start: p.start };
 }
 
 export async function readArticle(slug: string) {
@@ -675,7 +735,7 @@ export async function readArticle(slug: string) {
   const live = published(data.articles);
   const article = live.find((item) => item.slug === slug && item.articleType !== "special");
   if (!article) return null;
-  return articlePayload(data, article, live);
+  return withCovers(data, await articlePayload(data, article, live));
 }
 
 /** t173: true when a published special article owns this slug (/articles/:slug answers 301 -> /special/:slug). */
@@ -690,7 +750,7 @@ export async function readSpecialPayload(slug: string) {
   const live = published(data.articles);
   const article = live.find((item) => item.slug === slug && item.articleType === "special");
   if (!article) return null;
-  return { ...(await articlePayload(data, article, live)), relatedSpecial: relatedSpecials(article, live) };
+  return withCovers(data, { ...(await articlePayload(data, article, live)), relatedSpecial: relatedSpecials(article, live) });
 }
 
 /** t173: admin preview of a special in any status (uncached catalog). */
@@ -721,7 +781,7 @@ export async function readSpecialArchive(page = 1, topic?: string) {
   const topics = data.categories
     .map((c) => ({ id: c.id, slug: c.slug, label: c.label, count: allSpecials.filter((a) => a.topicIds.includes(c.id)).length }))
     .filter((t) => t.count > 0);
-  return { site: { ...data.site, aiDailyPublishLimit: 0 }, articles: p.items, meta: metaFor(p.items, all, data.categories), page: p.page, pages: p.pages, total: p.total, start: p.start, topics, topic: category ?? null };
+  return { site: { ...data.site, aiDailyPublishLimit: 0 }, articles: await withCovers(data, p.items), meta: metaFor(p.items, all, data.categories), page: p.page, pages: p.pages, total: p.total, start: p.start, topics, topic: category ?? null };
 }
 
 // ---------- redirects (t115): old slug -> new slug, served as 301 ----------
@@ -917,7 +977,7 @@ function articleBodyText(article: Article): string {
 export async function readFeed(limit = 20) {
   const data = await publicCatalog();
   const labelOf = new Map(data.categories.map((c) => [c.id, c.label]));
-  return published(data.articles)
+  const entries = published(data.articles)
     .slice(0, limit)
     .map((article) => ({
       slug: article.slug,
@@ -932,6 +992,7 @@ export async function readFeed(limit = 20) {
       coverAlt: article.coverAlt ?? null,
       bodyText: articleBodyText(article),
     }));
+  return withCovers(data, entries);
 }
 
 export type ArticleSummary = {
@@ -2168,5 +2229,5 @@ export async function searchArticles(q: string, limit = 30): Promise<{ query: st
     results.push({ article, snippet });
   }
   const list = results.map((r) => r.article);
-  return { query, results, meta: metaFor(list, live, data.categories) };
+  return { query, results: await withCovers(data, results), meta: metaFor(list, live, data.categories) };
 }

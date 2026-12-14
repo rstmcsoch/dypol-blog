@@ -85,9 +85,36 @@ export type CachedReadOptions<T> = {
   expiresAt?: (value: T) => number | null;
   /** Always re-read content_version (skip the 1 s memo) — for admin/MCP read-after-write. */
   freshToken?: boolean;
+  /**
+   * D1 rows_read (Dec 14, 2026): the current request object. Concurrent reads of the
+   * same key within ONE request (shell + page loaders + head middleware) share one
+   * load instead of each missing a cold cache and re-reading D1. Promises are never
+   * shared across requests (workerd hangs a request awaiting another request's promise).
+   */
+  scope?: object;
 };
 
+const inflight = new WeakMap<object, Map<string, Promise<unknown>>>();
+
 export async function cachedRead<T>(key: string, sql: Sql, load: () => Promise<T>, options: CachedReadOptions<T> = {}): Promise<T> {
+  const scope = options.scope;
+  if (!scope) return readThrough(key, sql, load, options);
+  let pending = inflight.get(scope);
+  if (!pending) {
+    pending = new Map();
+    inflight.set(scope, pending);
+  }
+  const running = pending.get(key) as Promise<T> | undefined;
+  if (running) return running;
+  const own = pending;
+  const promise = readThrough(key, sql, load, options).finally(() => {
+    if (own.get(key) === promise) own.delete(key);
+  });
+  own.set(key, promise);
+  return promise;
+}
+
+async function readThrough<T>(key: string, sql: Sql, load: () => Promise<T>, options: CachedReadOptions<T>): Promise<T> {
   const verify = options.verify ?? true;
   const gen = localGeneration;
   const token = verify ? await remoteToken(sql, options.freshToken === true) : null;
