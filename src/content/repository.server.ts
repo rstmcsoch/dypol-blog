@@ -395,7 +395,7 @@ type Catalog = { articles: Article[]; categories: Category[]; tags: Tag[]; site:
  */
 async function catalog(): Promise<Catalog> {
   const sql = await getSql();
-  return cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), freshToken: true });
+  return cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), freshToken: true, shared: true });
 }
 
 async function loadCatalog(): Promise<Catalog> {
@@ -442,7 +442,7 @@ function nextScheduledMs(articles: Article[]): number | null {
 async function publicCatalog(): Promise<Awaited<ReturnType<typeof catalog>>> {
   try {
     const sql = await getSql();
-    return await cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles) });
+    return await cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), shared: true });
   } catch (error) {
     console.error("[content] D1 unavailable, serving built-in content.", error);
     return staticCatalog();
@@ -489,7 +489,7 @@ async function viewCountsWindowed(site: SiteConfig): Promise<WindowedViews> {
   if (!needsViews(site)) return { views: {} };
   const sql = await getSql().catch(() => null);
   if (!sql) return loadViewCounts();
-  return cachedRead("views", sql, () => loadViewCounts(), { verify: false, ttlMs: 60_000 });
+  return cachedRead("views", sql, () => loadViewCounts(), { verify: false, ttlMs: 60_000, shared: true });
 }
 
 async function loadViewCounts(): Promise<WindowedViews> {
