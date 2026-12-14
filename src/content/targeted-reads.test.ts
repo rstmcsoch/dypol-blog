@@ -69,3 +69,33 @@ test("sitemapArticlesFrom: equal publish dates keep catalog (updated_at desc) or
   ].sort(byUpdatedDesc);
   assert.deepEqual(sitemapArticlesFrom(rows, null).map((a) => a.slug), ["b", "a"]);
 });
+
+test("applyCovers fills exactly the fields the full catalog filled", async () => {
+  const { applyCovers, coverIdsIn } = await import("./targeted-reads.ts");
+  const image = { v: "abc", w: 1200, h: 630, c: "#112233" };
+  const withImage = { id: "a1", coverMediaId: "m1", coverAlt: null, blocks: [{ coverMediaId: "x", coverAlt: null }] } as Record<string, unknown>;
+  const noImage = { id: "a2", coverMediaId: "m2", coverAlt: null } as Record<string, unknown>;
+  const missing = { id: "a3", coverMediaId: "m9", coverAlt: null } as Record<string, unknown>;
+  const none = { id: "a4", coverMediaId: null, coverAlt: null } as Record<string, unknown>;
+  const card = { id: "a1", coverMediaId: "m1", coverAlt: null, coverImage: null };
+  const cardMissing = { id: "a3", coverMediaId: "m9", coverAlt: null, coverImage: null };
+  const payload = { article: withImage, list: [noImage, missing, none], sidebar: [{ cards: [card, cardMissing] }], site: { logo: { coverMediaId: "s", coverAlt: "" } } };
+  assert.deepEqual(coverIdsIn(payload).sort(), ["m1", "m2", "m9"]);
+  const covers = new Map([["m1", { alt: "Alt one", image }], ["m2", { alt: null, image: null }], ["m9", null]]);
+  applyCovers(payload, covers);
+  assert.equal(withImage.coverAlt, "Alt one");
+  assert.deepEqual(withImage.coverImage, image);
+  assert.equal(noImage.coverAlt, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(noImage, "coverImage"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(missing, "coverImage"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(none, "coverImage"), false);
+  assert.deepEqual(card, { id: "a1", coverMediaId: "m1", coverAlt: "Alt one", coverImage: image });
+  assert.deepEqual(cardMissing, { id: "a3", coverMediaId: "m9", coverAlt: null, coverImage: null });
+  // article bodies and site config are not touched
+  assert.equal((withImage.blocks as Array<Record<string, unknown>>)[0].coverAlt, null);
+  assert.equal(payload.site.logo.coverAlt, "");
+  // idempotent
+  applyCovers(payload, covers);
+  assert.deepEqual(card.coverImage, image);
+  assert.equal(Object.prototype.hasOwnProperty.call(noImage, "coverImage"), false);
+});

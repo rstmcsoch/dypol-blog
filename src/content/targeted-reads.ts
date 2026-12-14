@@ -112,3 +112,52 @@ export function sitemapArticlesFrom(rows: SitemapRow[], topics: Map<string, stri
       };
     });
 }
+
+/**
+ * D1 rows_read (Dec 14, 2026): public pages no longer read the whole media table per
+ * cold catalog load. Cover facts are fetched for the covers a payload actually shows
+ * and written onto exactly the fields the full catalog used to fill:
+ * - Article objects: `coverAlt` (alt or null); `coverImage` added only when present;
+ * - cards (own `coverImage` key, see toCard): `coverImage` = image or null.
+ * Holders are objects with own `coverMediaId` and `coverAlt` keys. Article bodies
+ * (`blocks`) and site config (`site`) are not walked.
+ */
+export type CoverMeta = { alt: string | null; image: import("./types.ts").CoverImage | null };
+
+const SKIP_KEYS = new Set(["blocks", "site"]);
+
+function walk(value: unknown, visit: (holder: Record<string, unknown>) => void, seen: Set<object>): void {
+  if (!value || typeof value !== "object" || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) walk(item, visit, seen);
+    return;
+  }
+  const obj = value as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(obj, "coverMediaId") && Object.prototype.hasOwnProperty.call(obj, "coverAlt")) visit(obj);
+  for (const [key, child] of Object.entries(obj)) {
+    if (!SKIP_KEYS.has(key) && child && typeof child === "object") walk(child, visit, seen);
+  }
+}
+
+/** Distinct cover media ids shown anywhere in a payload. */
+export function coverIdsIn(value: unknown): string[] {
+  const ids = new Set<string>();
+  walk(value, (h) => {
+    if (typeof h.coverMediaId === "string" && h.coverMediaId) ids.add(h.coverMediaId);
+  }, new Set());
+  return [...ids];
+}
+
+/** Fills cover fields in place (idempotent; values depend only on the media row). */
+export function applyCovers<T>(value: T, covers: Map<string, CoverMeta | null>): T {
+  walk(value, (h) => {
+    const id = typeof h.coverMediaId === "string" && h.coverMediaId ? h.coverMediaId : null;
+    if (!id) return;
+    const meta = covers.get(id) ?? null;
+    h.coverAlt = meta?.alt ?? null;
+    if (Object.prototype.hasOwnProperty.call(h, "coverImage")) h.coverImage = meta?.image ?? null;
+    else if (meta?.image) h.coverImage = meta.image;
+  }, new Set());
+  return value;
+}
