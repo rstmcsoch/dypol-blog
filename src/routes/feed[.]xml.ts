@@ -9,13 +9,14 @@ export const Route = createFileRoute("/feed.xml")({
         // a 500. Google only indexes resources that return HTTP 200, and
         // this feed is linked from every page. Sitemap rows already have
         // the fields RSS needs, newest first.
-        const { readSitemap } = await import("@/content/repository.server");
+        const { readLatestSitemapArticles } = await import("@/content/repository.server");
         const { rssXml } = await import("@/lib/seo");
         const { site } = await import("@/content/site");
         const { canonicalOriginFrom } = await import("@/lib/seo");
         const origin = canonicalOriginFrom(request.url);
-        const data = await readSitemap();
-        const articles = data.articles.slice(0, 20).map((article) => ({
+        // D1: the newest 20 published rows only (same entries as readSitemap().articles.slice(0, 20)).
+        const latest = await readLatestSitemapArticles(20);
+        const articles = latest.map((article) => ({
           slug: article.slug,
           ...(article.path.startsWith("/special/") ? { path: article.path } : {}),
           title: article.title,
