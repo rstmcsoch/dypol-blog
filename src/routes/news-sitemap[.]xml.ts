@@ -4,10 +4,11 @@ export const Route = createFileRoute("/news-sitemap.xml")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const { readSitemap } = await import("@/content/repository.server");
+        const { readNewsSitemapArticles } = await import("@/content/repository.server");
         const { newsSitemapXml } = await import("@/lib/seo");
         const { site } = await import("@/content/site");
-        const entries = await readSitemap();
+        // D1: only the last ~48 h of published articles (targeted query, no catalog load).
+        const entries = { articles: await readNewsSitemapArticles() };
         const { canonicalOriginFrom } = await import("@/lib/seo");
         const origin = canonicalOriginFrom(request.url);
         const body = newsSitemapXml({

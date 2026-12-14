@@ -9,6 +9,7 @@ import { STANDARD_PAGES, standardPage } from "./pages-seed";
 import { related as relatedArticles, resolveBlocks } from "./blocks";
 import type { Article, ArticleBlock, Category, CoverImage, PublicationStatus, SiteConfig, Tag } from "./types";
 import { articlePath } from "./types";
+import { byUpdatedDesc, linkRows, sitemapArticlesFrom, type SitemapArticle, type SitemapRow } from "./targeted-reads.ts";
 import { blockPlainText, blocksPlainText } from "./block-text.ts";
 import { stripCreditsAndSources } from "../lib/automation/body.ts";
 import { inlinePlain } from "../lib/inline-markdown.ts";
@@ -151,18 +152,14 @@ async function tagMap(sql: Sql, ids: string[]): Promise<Map<string, string[]>> {
   // D1/SQLite accepts at most 100 bound variables per statement, so a
   // growing archive must be read in chunks (this broke get_blog_settings
   // and article lists once the article count passed 100).
-  const chunks: string[][] = [];
-  for (let start = 0; start < ids.length; start += 50) chunks.push(ids.slice(start, start + 50));
-  const perChunk = await Promise.all(
-    chunks.map((chunk) => {
-      const placeholders = chunk.map((_, index) => `$${index + 1}`).join(", ");
-      return sql.query<{ article_id: string; tag_id: string }>(
-        `select article_id, tag_id from article_tags where article_id in (${placeholders})`,
-        chunk,
-      );
-    }),
+  // Scan order matches the IN lookups (primary-key index: article_id, tag_id).
+  const links = await linkRows<{ article_id: string; tag_id: string }>(
+    sql,
+    ids,
+    "article_id",
+    (placeholders) => `select article_id, tag_id from article_tags where article_id in (${placeholders})`,
+    "select article_id, tag_id from article_tags order by article_id, tag_id",
   );
-  const links = perChunk.flat();
   for (const link of links) {
     const list = map.get(link.article_id) ?? [];
     list.push(link.tag_id);
@@ -177,21 +174,18 @@ async function topicMap(sql: Sql, ids: string[]): Promise<Map<string, string[]>>
   const map = new Map<string, string[]>();
   if (ids.length === 0) return map;
   try {
-    const chunks: string[][] = [];
-    for (let start = 0; start < ids.length; start += 50) chunks.push(ids.slice(start, start + 50));
-    const perChunk = await Promise.all(
-      chunks.map((chunk) => {
-        const placeholders = chunk.map((_, index) => `$${index + 1}`).join(", ");
-        // D1 rows_read: `order by rowid` added a temp B-tree sort that D1 bills as extra
-        // rows read (measured 428 vs 264 rows for 50 ids). Fetch rowid and sort here
-        // instead: same insertion order per article, index-only read.
-        return sql.query<{ article_id: string; category_id: string; r: number }>(
-          `select article_id, category_id, rowid as r from article_topics where article_id in (${placeholders})`,
-          chunk,
-        );
-      }),
-    );
-    const links = perChunk.flat().sort((a, b) => Number(a.r) - Number(b.r));
+    // D1 rows_read: `order by rowid` added a temp B-tree sort that D1 bills as extra
+    // rows read (measured 428 vs 264 rows for 50 ids). Fetch rowid and sort here
+    // instead: same insertion order per article, index-only read.
+    const links = (
+      await linkRows<{ article_id: string; category_id: string; r: number }>(
+        sql,
+        ids,
+        "article_id",
+        (placeholders) => `select article_id, category_id, rowid as r from article_topics where article_id in (${placeholders})`,
+        "select article_id, category_id, rowid as r from article_topics",
+      )
+    ).sort((a, b) => Number(a.r) - Number(b.r));
     for (const link of links) {
       const list = map.get(link.article_id) ?? [];
       list.push(link.category_id);
@@ -333,25 +327,19 @@ async function coverMetaMap(sql: Sql, rows: ArticleRow[]): Promise<Map<string, C
   const mediaIds = [...new Set(rows.map((r) => r.cover_media_id).filter((v): v is string => Boolean(v)))];
   if (mediaIds.length === 0) return map;
   try {
-    const chunks: string[][] = [];
-    for (let start = 0; start < mediaIds.length; start += 50) chunks.push(mediaIds.slice(start, start + 50));
-    const found = (
-      await Promise.all(
-        chunks.map(async (chunk) => {
-          const placeholders = chunk.map((_, i) => `$${i + 1}`).join(", ");
-          const base = "id, alt, object_key, hero_key, thumb_key, byte_size, hero_byte_size, thumb_byte_size, width, height";
-          try {
-            return await sql.query<MediaMetaRow>(`select ${base}, dominant_color from media where id in (${placeholders})`, chunk);
-          } catch {
-            try {
-              return await sql.query<MediaMetaRow>(`select ${base} from media where id in (${placeholders})`, chunk);
-            } catch {
-              return await sql.query<MediaMetaRow>(`select id, alt from media where id in (${placeholders})`, chunk);
-            }
-          }
-        }),
-      )
-    ).flat();
+    const base = "id, alt, object_key, hero_key, thumb_key, byte_size, hero_byte_size, thumb_byte_size, width, height";
+    const read = (columns: string) =>
+      linkRows<MediaMetaRow>(sql, mediaIds, "id", (placeholders) => `select ${columns} from media where id in (${placeholders})`, `select ${columns} from media`);
+    let found: MediaMetaRow[];
+    try {
+      found = await read(`${base}, dominant_color`);
+    } catch {
+      try {
+        found = await read(base);
+      } catch {
+        found = await read("id, alt");
+      }
+    }
     for (const m of found) {
       const width = Number(m.width ?? 0);
       const height = Number(m.height ?? 0);
@@ -395,7 +383,7 @@ type Catalog = { articles: Article[]; categories: Category[]; tags: Tag[]; site:
  */
 async function catalog(): Promise<Catalog> {
   const sql = await getSql();
-  return cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), freshToken: true, shared: true });
+  return cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), freshToken: true });
 }
 
 async function loadCatalog(): Promise<Catalog> {
@@ -442,7 +430,7 @@ function nextScheduledMs(articles: Article[]): number | null {
 async function publicCatalog(): Promise<Awaited<ReturnType<typeof catalog>>> {
   try {
     const sql = await getSql();
-    return await cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles), shared: true });
+    return await cachedRead("catalog", sql, loadCatalog, { expiresAt: (d) => nextScheduledMs(d.articles) });
   } catch (error) {
     console.error("[content] D1 unavailable, serving built-in content.", error);
     return staticCatalog();
@@ -489,7 +477,7 @@ async function viewCountsWindowed(site: SiteConfig): Promise<WindowedViews> {
   if (!needsViews(site)) return { views: {} };
   const sql = await getSql().catch(() => null);
   if (!sql) return loadViewCounts();
-  return cachedRead("views", sql, () => loadViewCounts(), { verify: false, ttlMs: 60_000, shared: true });
+  return cachedRead("views", sql, () => loadViewCounts(), { verify: false, ttlMs: 60_000 });
 }
 
 async function loadViewCounts(): Promise<WindowedViews> {
@@ -823,31 +811,99 @@ async function articlePayload(
   };
 }
 
+/**
+ * D1 rows_read (Dec 14, 2026): sitemaps and the RSS feed read only the article columns
+ * they print (no blocks, tags or media) instead of the whole cached catalog, which a
+ * cold isolate had to rebuild for every crawler hit. Ordering and fields match the
+ * catalog path exactly: rows in updated_at desc order, then published() (stable sort
+ * by published date, newest first); topics primary-first in insertion order.
+ */
+const SITEMAP_COLUMNS = "id, slug, title, excerpt, status, published_at, updated_at, category_id, cover_media_id";
+
+async function sitemapRows(sql: Sql, tail: string, params: unknown[]): Promise<SitemapRow[]> {
+  try {
+    return await sql.query<SitemapRow>(`select ${SITEMAP_COLUMNS}, article_type, ${RESOLVED_AUTHOR_SQL} as author_name from articles ${tail}`, params);
+  } catch {
+    try {
+      return await sql.query<SitemapRow>(`select ${SITEMAP_COLUMNS}, author_name from articles ${tail}`, params);
+    } catch {
+      return await sql.query<SitemapRow>(`select ${SITEMAP_COLUMNS} from articles ${tail}`, params);
+    }
+  }
+}
+
+/** Published rows -> sitemap articles in published() order (topics filled when `withTopics`). */
+async function toSitemapArticles(sql: Sql, rows: SitemapRow[], withTopics: boolean): Promise<SitemapArticle[]> {
+  const live = sitemapArticlesFrom(rows, null);
+  return withTopics ? sitemapArticlesFrom(rows, await topicMap(sql, live.map((a) => a.id))) : live;
+}
+
+async function sitemapSql(): Promise<Sql> {
+  await ensureContent();
+  const sql = await getSql();
+  await sweepDueScheduled(sql);
+  return sql;
+}
+
+function sitemapEntry(article: SitemapArticle, labelOf: Map<string, string>) {
+  return {
+    slug: article.slug,
+    path: articlePath(article),
+    lastmod: article.updatedAt,
+    publishedAt: article.publishedAt,
+    updatedAt: article.updatedAt,
+    title: article.title,
+    excerpt: article.excerpt,
+    topics: article.topicIds.map((id) => labelOf.get(id) ?? "").filter(Boolean),
+    coverMediaId: article.coverMediaId ?? null,
+    authorName: article.authorName ?? null,
+  };
+}
+
+async function topicLabels(sql: Sql): Promise<Category[]> {
+  return sql<Category>`select id, slug, label, description from categories order by label asc`;
+}
+
 export async function readSitemap() {
-  const data = await publicCatalog();
-  const live = published(data.articles);
-  const labelOf = new Map(data.categories.map((c) => [c.id, c.label]));
-  const pageLinks = await readPageLinks();
+  const sql = await sitemapSql();
+  // All articles via the updated_at index (measured 384 rows) beats a status filter
+  // that needs a sorted temp table (702 rows); drafts are filtered out here.
+  const [rows, categories, pageLinks] = await Promise.all([sitemapRows(sql, "order by updated_at desc", []), topicLabels(sql), readPageLinks()]);
+  const live = await toSitemapArticles(sql, rows, true);
+  const labelOf = new Map(categories.map((c) => [c.id, c.label]));
   return {
     pages: pageLinks.map((p) => ({ slug: p.slug, lastmod: p.updatedAt ?? null })),
-    articles: live.map((article) => ({
-      slug: article.slug,
-      path: articlePath(article),
-      lastmod: article.updatedAt,
-      publishedAt: article.publishedAt,
-      updatedAt: article.updatedAt,
-      title: article.title,
-      excerpt: article.excerpt,
-      topics: article.topicIds.map((id) => labelOf.get(id) ?? "").filter(Boolean),
-      coverMediaId: article.coverMediaId ?? null,
-      authorName: article.authorName ?? null,
-    })),
-    topics: data.categories.map((category) => {
+    articles: live.map((article) => sitemapEntry(article, labelOf)),
+    topics: categories.map((category) => {
       const inTopic = live.filter((a) => a.topicIds.includes(category.id));
       const lastmod = inTopic.reduce<string | null>((max, a) => (max && max > a.updatedAt ? max : a.updatedAt), null);
       return { slug: category.slug, lastmod, count: inTopic.length };
     }),
   };
+}
+
+/**
+ * RSS: the newest `limit` published articles (same entries as readSitemap().articles.slice(0, limit)).
+ * Candidates come from the (status, published_at) index with headroom, then the exact
+ * published() order is applied here.
+ */
+export async function readLatestSitemapArticles(limit = 20) {
+  const sql = await sitemapSql();
+  const rows = await sitemapRows(sql, "where status = 'published' and published_at is not null order by published_at desc limit $1", [limit * 3]);
+  rows.sort(byUpdatedDesc);
+  const newest = (await toSitemapArticles(sql, rows, false)).slice(0, limit);
+  const [withTopics, categories] = await Promise.all([toSitemapArticles(sql, rows.filter((r) => newest.some((n) => n.id === r.id)), true), topicLabels(sql)]);
+  const labelOf = new Map(categories.map((c) => [c.id, c.label]));
+  return withTopics.map((article) => sitemapEntry(article, labelOf));
+}
+
+/** Google News sitemap: only articles published in its 48 h window (1 h headroom; the XML builder applies the exact cut). */
+export async function readNewsSitemapArticles(now = Date.now()) {
+  const sql = await sitemapSql();
+  const since = new Date(now - 49 * 3600 * 1000).toISOString();
+  const rows = await sitemapRows(sql, "where status = 'published' and published_at is not null and published_at >= $1 order by updated_at desc", [since]);
+  const labelOf = new Map<string, string>();
+  return (await toSitemapArticles(sql, rows, false)).map((article) => sitemapEntry(article, labelOf));
 }
 
 function articleBodyText(article: Article): string {

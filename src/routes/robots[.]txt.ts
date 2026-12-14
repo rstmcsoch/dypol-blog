@@ -20,6 +20,8 @@ export const Route = createFileRoute("/robots.txt")({
           `User-agent: Claude-User\nAllow: /\n${privatePaths}`,
           // t148: AdSense's crawler reads pages to match ads (it never indexes).
           `User-agent: Mediapartners-Google\nAllow: /`,
+          // Owner decision (Dec 14, 2026): ExaSearchBot polled /news-sitemap.xml ~every 6 min.
+          `User-agent: ExaSearchBot\nDisallow: /`,
           `Sitemap: ${origin}/sitemap.xml\nSitemap: ${origin}/news-sitemap.xml\n`,
         ].join("\n\n");
         return new Response(body, {
