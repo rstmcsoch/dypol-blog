@@ -290,6 +290,7 @@ function AutomationDesk() {
   const [ideas, setIdeas] = useState(data.settings.topicIdeas.join("\n"));
   const [sources, setSources] = useState(data.settings.topicSources.join("\n"));
   const [hosts, setHosts] = useState(data.settings.extraClientHosts.join("\n"));
+  const [timesText, setTimesText] = useState(data.settings.schedule.times.join(", "));
   const api = s.serverApi;
   const setApi = (next: Partial<AutomationSettings["serverApi"]>) => setS((c) => ({ ...c, serverApi: { ...c.serverApi, ...next } }));
   const [pending, setPending] = useState(false);
@@ -298,7 +299,9 @@ function AutomationDesk() {
   const policy = s.policy;
   const setPolicy = (next: Partial<AutomationSettings["policy"]>) => setS((c) => ({ ...c, policy: { ...c.policy, ...next } }));
   const isDefault = data.profileId === "default";
-  const nextRun = nextExpectedRun(s.schedule);
+  const parsedTimes = timesText.split(",").map((x) => x.trim()).filter(Boolean);
+  const liveSchedule = { ...s.schedule, times: parsedTimes };
+  const nextRun = nextExpectedRun(liveSchedule);
   const current = data.profiles.find((p) => p.id === data.profileId);
   const profileName = current?.name ?? "";
   const section = sectionOf(data.special.profileIds, data.profileId);
@@ -365,7 +368,7 @@ function AutomationDesk() {
           setPending(true);
           setError(null);
           setMessage(null);
-          void adminSaveAutomation({ data: { profileId: data.profileId, settings: { ...s, topicIdeas: lines(ideas), topicSources: lines(sources), extraClientHosts: lines(hosts) } } })
+          void adminSaveAutomation({ data: { profileId: data.profileId, settings: { ...s, schedule: liveSchedule, topicIdeas: lines(ideas), topicSources: lines(sources), extraClientHosts: lines(hosts) } } })
             .then(async () => {
               setMessage("Saved. Automation settings saved.");
               await router.invalidate();
@@ -474,20 +477,54 @@ function AutomationDesk() {
             into that AI app so they match. Several profiles can be switched on at the same time — each keeps its own settings, daily
             limit and run log.
           </p>
-          <div className="filters">
-            <label className="field"><span>Timezone (e.g. Asia/Kolkata)</span><input value={s.schedule.timezone} onChange={(e) => setS({ ...s, schedule: { ...s.schedule, timezone: e.target.value } })} /></label>
-            <label className="field"><span>Run times in your AI app (HH:MM, comma separated)</span><input value={s.schedule.times.join(", ")} placeholder="08:00" onChange={(e) => setS({ ...s, schedule: { ...s.schedule, times: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) as AutomationSettings["schedule"]["times"] } })} /></label>
+          <Check
+            checked={s.schedule.enabled}
+            onChange={(e) => setS({ ...s, schedule: { ...s.schedule, enabled: e.target.checked } })}
+            label="Apply run time schedule (optional — leave unticked so AI writers can publish anytime)"
+            testId="schedule-enabled"
+          />
+          <div className="filters" style={s.schedule.enabled ? undefined : { opacity: 0.55 }}>
+            <label className="field">
+              <span>Timezone (e.g. Asia/Kolkata)</span>
+              <input
+                disabled={!s.schedule.enabled}
+                value={s.schedule.timezone}
+                onChange={(e) => setS({ ...s, schedule: { ...s.schedule, timezone: e.target.value } })}
+                data-testid="schedule-timezone"
+              />
+            </label>
+            <label className="field">
+              <span>Run times in your AI app (HH:MM, comma separated)</span>
+              <input
+                disabled={!s.schedule.enabled}
+                value={timesText}
+                placeholder="08:00"
+                onChange={(e) => setTimesText(e.target.value)}
+                data-testid="schedule-times"
+              />
+            </label>
           </div>
-          <div className="field">
+          <div className="field" style={s.schedule.enabled ? undefined : { opacity: 0.55 }}>
             <span>Days (none ticked = every day)</span>
             {(["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const).map((d) => (
               <label key={d} style={checkRow}>
-                <input style={{ width: "auto" }} type="checkbox" checked={s.schedule.days.includes(d)} onChange={(e) => setS({ ...s, schedule: { ...s.schedule, days: e.target.checked ? [...s.schedule.days, d] : s.schedule.days.filter((x) => x !== d) } })} /> {d}
+                <input
+                  style={{ width: "auto" }}
+                  type="checkbox"
+                  disabled={!s.schedule.enabled}
+                  checked={s.schedule.days.includes(d)}
+                  onChange={(e) => setS({ ...s, schedule: { ...s.schedule, days: e.target.checked ? [...s.schedule.days, d] : s.schedule.days.filter((x) => x !== d) } })}
+                />{" "}
+                {d}
               </label>
             ))}
           </div>
           <p className="desk-note" data-testid="next-expected-run">
-            {nextRun ? `Next expected run (from the times above, in ${s.schedule.timezone}): ${nextRun.toLocaleString("en-IN", { timeZone: s.schedule.timezone })} — this is when your AI app should connect; the website does not start it.` : "Add a run time above to see the next expected run. The website does not start runs itself."}
+            {!s.schedule.enabled
+              ? "Schedule not applied — this AI profile can connect and publish anytime (subject only to its enabled/paused status and publishing limits)."
+              : nextRun
+                ? `Next expected run (from the times above, in ${s.schedule.timezone}): ${nextRun.toLocaleString("en-IN", { timeZone: s.schedule.timezone })} — this is when your AI app should connect; the website does not start it.`
+                : "Add a run time above to see the next expected run. The website does not start runs itself."}
           </p>
           <p className="desk-note">
             Could the website run profiles itself? Only in server-api mode with an AI key secret and a Cloudflare Cron Trigger. That is
@@ -581,10 +618,10 @@ function AutomationDesk() {
 
 const checkRow = { display: "flex", alignItems: "center", gap: "0.5rem" } as const;
 
-function Check({ checked, onChange, label }: { checked: boolean; onChange: (e: React.ChangeEvent<HTMLInputElement>) => void; label: string }) {
+function Check({ checked, onChange, label, testId }: { checked: boolean; onChange: (e: React.ChangeEvent<HTMLInputElement>) => void; label: string; testId?: string }) {
   return (
     <label className="field" style={checkRow}>
-      <input type="checkbox" style={{ width: "auto" }} checked={checked} onChange={onChange} />
+      <input type="checkbox" style={{ width: "auto" }} checked={checked} onChange={onChange} data-testid={testId} />
       <span>{label}</span>
     </label>
   );
