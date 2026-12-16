@@ -5,7 +5,7 @@ import { decodeBase64Image, fetchImage, ImageIntakeError, MAX_IMAGE_BYTES, sniff
 import { draftFlags, publishDecision, sourceProblems } from "./policy.ts";
 import { buildRequest, configuredKeyNames, generateWithServerApi, parseResponse, providerStatus, ProviderError } from "./provider.ts";
 import { SERVER_API_PROVIDERS } from "./settings.ts";
-import { automationActive, DEFAULT_AUTOMATION_SETTINGS, normalizeAutomationSettings } from "./settings.ts";
+import { automationActive, DEFAULT_AUTOMATION_SETTINGS, normalizeAutomationSettings, scheduleSchema } from "./settings.ts";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
 const policy = { ...DEFAULT_AUTOMATION_SETTINGS.policy };
@@ -371,4 +371,47 @@ test("t242: maxArticlesPerDay is a new field; pre-t64 maxPublishedPerDay does no
   assert.equal(set.policy.maxArticlesPerDay, 3);
   const missing = normalizeAutomationSettings({ enabled: true });
   assert.equal(missing.policy.maxArticlesPerDay, 0);
+});
+
+test("optional schedule: default off, legacy migration, disabled saves never fail, bad fields isolate", () => {
+  assert.equal(DEFAULT_AUTOMATION_SETTINGS.schedule.enabled, false);
+
+  // Legacy stored row with times but no `enabled` stays enabled so existing setups don't silently break.
+  const legacyWithTimes = normalizeAutomationSettings({ schedule: { timezone: "Asia/Kolkata", times: ["21:00"], days: [] } });
+  assert.equal(legacyWithTimes.schedule.enabled, true);
+  assert.deepEqual(legacyWithTimes.schedule.times, ["21:00"]);
+
+  // Legacy stored row without times stays off.
+  const legacyEmpty = normalizeAutomationSettings({ schedule: { timezone: "Asia/Kolkata", times: [], days: [] } });
+  assert.equal(legacyEmpty.schedule.enabled, false);
+
+  // Explicit enabled=false preserves saved times for easy re-enabling.
+  const disabledKept = normalizeAutomationSettings({ schedule: { enabled: false, timezone: "Asia/Kolkata", times: ["21:00"], days: ["mon"] } });
+  assert.equal(disabledKept.schedule.enabled, false);
+  assert.deepEqual(disabledKept.schedule.times, ["21:00"]);
+  assert.deepEqual(disabledKept.schedule.days, ["mon"]);
+
+  // Disabled schedule with empty timezone or malformed time still parses cleanly so unchecking always saves.
+  const disabledDirty = scheduleSchema.safeParse({ enabled: false, timezone: "", times: ["21:00", "bad"], days: [] });
+  assert.equal(disabledDirty.success, true);
+  if (disabledDirty.success) {
+    assert.equal(disabledDirty.data.enabled, false);
+    assert.equal(disabledDirty.data.timezone, "Asia/Kolkata");
+    assert.deepEqual(disabledDirty.data.times, ["21:00"]);
+  }
+
+  // Enabled schedule still strictly validates timezone and HH:MM format.
+  assert.equal(scheduleSchema.safeParse({ enabled: true, timezone: "Not/AZone", times: ["21:00"], days: [] }).success, false);
+  assert.equal(scheduleSchema.safeParse({ enabled: true, timezone: "Asia/Kolkata", times: ["99:99"], days: [] }).success, false);
+
+  // Corrupted stored schedule falls back field-by-field without resetting top-level enabled.
+  const partial = normalizeAutomationSettings({
+    enabled: true,
+    schedule: { enabled: true, timezone: "Not/AZone", times: ["09:00", "99:99"], days: ["mon", "invalid"] },
+  });
+  assert.equal(partial.enabled, true);
+  assert.equal(partial.schedule.enabled, true);
+  assert.equal(partial.schedule.timezone, "Asia/Kolkata");
+  assert.deepEqual(partial.schedule.times, ["09:00"]);
+  assert.deepEqual(partial.schedule.days, ["mon"]);
 });

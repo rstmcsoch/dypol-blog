@@ -58,14 +58,53 @@ export const publishingPolicySchema = z.object({
   maxArticlesPerDay: z.number().int().min(0).max(100).default(0),
 });
 
-export const scheduleSchema = z.object({
+const ianaTimezoneSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .refine((tz) => {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Use an IANA timezone such as Asia/Kolkata");
+
+const hhmmSchema = z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Use HH:MM");
+
+const scheduleBaseSchema = z.object({
+  /** When false, no time schedule is applied — AI writer can connect and publish anytime. */
+  enabled: z.boolean().default(false),
   /** IANA timezone name, e.g. Asia/Kolkata. Display/guidance only — see schedule.ts. */
-  timezone: z.string().trim().min(1).max(60).refine((tz) => { try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; } }, "Use an IANA timezone such as Asia/Kolkata"),
+  timezone: z.string().trim().max(60).default(DEFAULT_SCHEDULE.timezone),
   /** Local times the owner set in their AI app, "HH:MM" 24-hour. */
-  times: z.array(z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Use HH:MM")).max(4),
+  times: z.array(z.string().trim()).max(4).default([]),
   /** Days the AI app runs; empty = every day. */
-  days: z.array(z.enum(SCHEDULE_DAYS)).max(7),
+  days: z.array(z.enum(SCHEDULE_DAYS)).max(7).default([]),
 });
+
+export const scheduleSchema = scheduleBaseSchema
+  .superRefine((value, ctx) => {
+    if (!value.enabled) return;
+    if (!ianaTimezoneSchema.safeParse(value.timezone).success) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["timezone"], message: "Use an IANA timezone such as Asia/Kolkata" });
+    }
+    value.times.forEach((t, index) => {
+      if (!hhmmSchema.safeParse(t).success) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["times", index], message: "Use HH:MM" });
+      }
+    });
+  })
+  .transform((value) => {
+    if (value.enabled) return value;
+    // When schedule is turned off, preserve valid saved values for easy re-enabling
+    // while cleaning up empty/invalid timezone or malformed times so saves never fail.
+    const timezone = ianaTimezoneSchema.safeParse(value.timezone).success ? value.timezone : DEFAULT_SCHEDULE.timezone;
+    const times = value.times.filter((t) => hhmmSchema.safeParse(t).success);
+    return { ...value, timezone, times };
+  });
 export type AutomationScheduleInput = z.infer<typeof scheduleSchema>;
 
 /** Max topic ideas per profile. 500 ideas x ~300 chars is ~150 KB of JSON — fine for one D1 row. */
@@ -139,12 +178,19 @@ export function normalizeAutomationSettings(input: unknown): AutomationSettings 
   if (typeof rawPolicy.maxPublishedPerRun !== "number" && typeof rawPolicy.maxPublishedPerDay === "number") {
     raw.policy = { ...rawPolicy, maxPublishedPerRun: rawPolicy.maxPublishedPerDay };
   }
+  // Backward compatibility for stored schedules saved before `schedule.enabled` existed:
+  // keep existing configured schedules enabled when times are present, otherwise off.
+  const rawSchedule = raw.schedule && typeof raw.schedule === "object" ? (raw.schedule as Record<string, unknown>) : null;
+  const inferredScheduleEnabled =
+    rawSchedule && typeof rawSchedule.enabled === "boolean"
+      ? rawSchedule.enabled
+      : Array.isArray(rawSchedule?.times) && rawSchedule.times.some((t) => typeof t === "string" && t.trim().length > 0);
   const merged = {
     ...DEFAULT_AUTOMATION_SETTINGS,
     ...raw,
     serverApi: { ...DEFAULT_AUTOMATION_SETTINGS.serverApi, ...((raw.serverApi as object | undefined) ?? {}) },
     policy: { ...DEFAULT_AUTOMATION_SETTINGS.policy, ...((raw.policy as object | undefined) ?? {}) },
-    schedule: { ...DEFAULT_SCHEDULE, ...((raw.schedule as object | undefined) ?? {}) },
+    schedule: { ...DEFAULT_SCHEDULE, ...(rawSchedule ?? {}), enabled: inferredScheduleEnabled },
     topicSelection: { ...DEFAULT_TOPIC_SELECTION, ...((raw.topicSelection as object | undefined) ?? {}) },
   };
   if (!serverApiSchema.safeParse(merged.serverApi).success) merged.serverApi = DEFAULT_AUTOMATION_SETTINGS.serverApi;
@@ -172,13 +218,17 @@ export function normalizeAutomationSettings(input: unknown): AutomationSettings 
       }
       out.topicSelection = sel;
     } else if (key === "schedule") {
-      const sch: Record<string, unknown> = { ...DEFAULT_SCHEDULE };
-      const schShape = scheduleSchema.shape as Record<string, z.ZodType>;
-      for (const k of Object.keys(schShape)) {
-        const v = (value as Record<string, unknown>)?.[k];
-        if (schShape[k].safeParse(v).success) sch[k] = v;
-      }
-      out.schedule = sch;
+      const rawSch = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+      const enabled = typeof rawSch.enabled === "boolean" ? rawSch.enabled : DEFAULT_SCHEDULE.enabled;
+      const timezone = ianaTimezoneSchema.safeParse(rawSch.timezone).success ? String(rawSch.timezone).trim() : DEFAULT_SCHEDULE.timezone;
+      const times = Array.isArray(rawSch.times)
+        ? rawSch.times.filter((item): item is string => hhmmSchema.safeParse(item).success).slice(0, 4)
+        : DEFAULT_SCHEDULE.times;
+      const daySchema = z.enum(SCHEDULE_DAYS);
+      const days = Array.isArray(rawSch.days)
+        ? rawSch.days.filter((item): item is (typeof SCHEDULE_DAYS)[number] => daySchema.safeParse(item).success).slice(0, 7)
+        : DEFAULT_SCHEDULE.days;
+      out.schedule = { enabled, timezone, times, days };
     } else if (shape[key].safeParse(value).success) {
       out[key] = value;
     } else if (Array.isArray(value) && shape[key] instanceof z.ZodArray) {
