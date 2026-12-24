@@ -469,7 +469,11 @@ export function normalizeAdsSettings(raw: unknown): AdsSettings {
     house: {
       title: str(house.title, 120),
       text: str(house.text, 300),
-      url: safeHttpUrl(str(house.url, 600)) ?? (str(house.url, 600).startsWith("/") ? str(house.url, 600) : ""),
+      url: (() => {
+        const raw = str(house.url, 600);
+        // eslint-disable-next-line no-control-regex
+        return safeHttpUrl(raw) ?? (raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\") && !/[\u0000-\u001f\u007f]/.test(raw) ? raw : "");
+      })(),
       cta: str(house.cta, 40) || d.house.cta,
     },
     sponsoredArticles: (Array.isArray(r.sponsoredArticles) ? r.sponsoredArticles : [])

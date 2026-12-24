@@ -10,7 +10,8 @@ export const REVISION_KEEP = 20;
 export function sanitizeNotFoundPath(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   let path = raw.trim();
-  if (!path.startsWith("/")) return null;
+  // eslint-disable-next-line no-control-regex
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) return null;
   path = path.split(/[?#]/)[0] ?? "/";
   if (path.length > 300) path = path.slice(0, 300);
   if (path === "/api/not-found") return null;

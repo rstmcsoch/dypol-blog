@@ -2,7 +2,7 @@ import { createFileRoute, notFound } from "@tanstack/react-router";
 import { NotFoundState, PagePending } from "@/components/site/states";
 import { StaticPage } from "@/components/site/static-page";
 import { getPage } from "@/content/public-api";
-import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, jsonLdScript, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
 
 /**
  * Standard reader-facing pages (t52): /privacy-policy, /terms, /dmca,
@@ -28,7 +28,7 @@ export const Route = createFileRoute("/$page")({
         ...socialMeta({ title, description, url: absoluteUrl(origin, `/${loaderData.slug}`), type: "website", siteName: loaderData?.site.name, image: absoluteUrl(origin, defaultOgPath(loaderData?.site ?? {})) }),
       ],
       links: [{ rel: "canonical", href: absoluteUrl(origin, `/${loaderData.slug}`) }],
-      scripts: [{ type: "application/ld+json", children: JSON.stringify(breadcrumbJsonLd({ origin, items: [{ name: "Home", path: "/" }, { name: loaderData.title, path: `/${loaderData.slug}` }] })) }],
+      scripts: [{ type: "application/ld+json", children: jsonLdScript(breadcrumbJsonLd({ origin, items: [{ name: "Home", path: "/" }, { name: loaderData.title, path: `/${loaderData.slug}` }] })) }],
     };
   },
   pendingComponent: PagePending,

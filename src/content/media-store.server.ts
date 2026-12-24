@@ -377,11 +377,11 @@ export function createMediaStore(bucket: MediaBucket, db: MediaDatabase, options
       );
       const row = rows[0];
       if (!row) return false;
-      for (const key of [...new Set([row.object_key, row.hero_key, row.thumb_key].filter(Boolean) as string[])]) {
-        await bucket.delete(key);
-      }
       await db.run("delete from media where id = ?", [id]);
       forgetServedMedia(id);
+      for (const key of [...new Set([row.object_key, row.hero_key, row.thumb_key].filter(Boolean) as string[])]) {
+        await bucket.delete(key).catch(() => undefined);
+      }
       return true;
     },
   };

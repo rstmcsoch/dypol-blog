@@ -542,6 +542,8 @@ export const adminSignIn = createServerFn({ method: "POST" })
   });
 
 export const adminSignOut = createServerFn({ method: "POST" }).handler(async () => {
+  const { assertSameOrigin } = await import("@/lib/write-guard.server");
+  assertSameOrigin();
   const { signOutDesk } = await import("@/lib/auth/admin.server");
   await signOutDesk();
   return { ok: true };

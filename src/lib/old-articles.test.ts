@@ -44,4 +44,8 @@ test("cutoffs: week = 7 days, month/3months are calendar months, custom days val
   assert.throws(() => parseOldArticleQuery({ preset: "custom", customDays: 0, scope: "all" }), /between 1 and 3650/);
   assert.throws(() => parseOldArticleQuery({ preset: "year", scope: "all" }), /Choose an age/);
   assert.deepEqual(parseOldArticleQuery({ preset: "week", scope: "drafts-unpublished" }), { preset: "week", customDays: undefined, scope: "drafts-unpublished" });
+  // Month-end clamping (non-leap year 2026) avoids overflowing Feb 31 -> Mar 3.
+  assert.equal(cutoffFor({ preset: "month", scope: "all" }, new Date("2026-03-31T12:00:00.000Z")).toISOString(), "2026-02-28T12:00:00.000Z");
+  assert.equal(cutoffFor({ preset: "3months", scope: "all" }, new Date("2026-05-31T12:00:00.000Z")).toISOString(), "2026-02-28T12:00:00.000Z");
+  assert.equal(cutoffFor({ preset: "month", scope: "all" }, new Date("2024-03-31T12:00:00.000Z")).toISOString(), "2024-02-29T12:00:00.000Z");
 });

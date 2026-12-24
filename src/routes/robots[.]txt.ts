@@ -23,7 +23,7 @@ export const Route = createFileRoute("/robots.txt")({
           `Sitemap: ${origin}/sitemap.xml\nSitemap: ${origin}/news-sitemap.xml\n`,
         ].join("\n\n");
         return new Response(body, {
-          headers: { "content-type": "text/plain; charset=utf-8" },
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=3600" },
         });
       },
     },

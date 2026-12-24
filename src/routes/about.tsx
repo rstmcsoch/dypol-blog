@@ -6,7 +6,7 @@ import { AdPage } from "@/components/site/ads";
 
 const ABOUT_PAGE = { type: "about" as const };
 import { getPage } from "@/content/public-api";
-import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, jsonLdScript, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
 
 /** About Us (t52): content lives in the Pages system (Admin → Pages). */
 export const Route = createFileRoute("/about")({
@@ -27,7 +27,7 @@ export const Route = createFileRoute("/about")({
         ...socialMeta({ title, description, url: absoluteUrl(origin, "/about"), type: "website", siteName: loaderData?.site.name, image: absoluteUrl(origin, defaultOgPath(loaderData?.site ?? {})) }),
       ],
       links: [{ rel: "canonical", href: absoluteUrl(origin, "/about") }],
-      scripts: [{ type: "application/ld+json", children: JSON.stringify(breadcrumbJsonLd({ origin, items: [{ name: "Home", path: "/" }, { name: "About Us", path: "/about" }] })) }],
+      scripts: [{ type: "application/ld+json", children: jsonLdScript(breadcrumbJsonLd({ origin, items: [{ name: "Home", path: "/" }, { name: "About Us", path: "/about" }] })) }],
     };
   },
   pendingComponent: PagePending,

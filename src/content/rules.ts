@@ -12,7 +12,8 @@ export function slugify(value: string): string {
 }
 
 export function isSafeHref(value: string): boolean {
-  if (value.startsWith("/") && !value.startsWith("//")) return true;
+  // eslint-disable-next-line no-control-regex
+  if (value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") && !/[\u0000-\u001f\u007f]/.test(value)) return true;
   try {
     const url = new URL(value);
     return url.protocol === "https:";

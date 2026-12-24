@@ -61,6 +61,7 @@ function ArticleIndex() {
         </Link>
       </div>
       <form
+        key={JSON.stringify(search)}
         className="filters"
         style={{ marginTop: "1rem" }}
         onSubmit={(event) => {

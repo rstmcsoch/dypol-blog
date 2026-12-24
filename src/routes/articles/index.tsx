@@ -7,7 +7,7 @@ import { NotFoundState, PagePending } from "@/components/site/states";
 import { Pager, pageHref, parsePage } from "@/components/site/pager";
 import { useSite } from "@/components/site/use-site";
 import { getIndex } from "@/content/public-api";
-import { defaultOgPath, absoluteUrl, itemListJsonLd, sitePageTitle, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, itemListJsonLd, jsonLdScript, sitePageTitle, socialMeta } from "@/lib/seo";
 
 export const Route = createFileRoute("/articles/")({
   validateSearch: (search: Record<string, unknown>): { page?: number } => {
@@ -42,7 +42,7 @@ export const Route = createFileRoute("/articles/")({
       scripts: [
         {
           type: "application/ld+json",
-          children: JSON.stringify(
+          children: jsonLdScript(
             itemListJsonLd({ origin, items: (loaderData?.articles ?? []).map((a) => ({ name: a.title, path: `/articles/${a.slug}` })) }),
           ),
         },

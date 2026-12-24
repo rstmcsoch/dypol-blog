@@ -6,7 +6,7 @@ import { AdPage, useSponsoredArticle } from "@/components/site/ads";
 import { ArticlePagePending, NotFoundState } from "@/components/site/states";
 import { useSite } from "@/components/site/use-site";
 import { getSpecialArticle } from "@/content/public-api";
-import { defaultOgPath, absoluteUrl, articleJsonLd, breadcrumbJsonLd, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, articleJsonLd, breadcrumbJsonLd, jsonLdScript, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
 
 export const Route = createFileRoute("/special/$slug")({
   loader: async ({ params }) => {
@@ -62,8 +62,8 @@ export const Route = createFileRoute("/special/$slug")({
       ],
       links: [{ rel: "canonical", href: url }],
       scripts: [
-        { type: "application/ld+json", children: JSON.stringify(ld) },
-        { type: "application/ld+json", children: JSON.stringify(crumbs) },
+        { type: "application/ld+json", children: jsonLdScript(ld) },
+        { type: "application/ld+json", children: jsonLdScript(crumbs) },
       ],
     };
   },

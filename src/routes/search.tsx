@@ -10,10 +10,12 @@ import { sitePageTitle } from "@/lib/seo";
 
 /** Renders an FTS snippet: \u0001…\u0002 marks a hit; everything else is plain (escaped) text. */
 function Snippet({ text }: { text: string }) {
+  // eslint-disable-next-line no-control-regex
   const parts = text.split(/(\u0001[^\u0002]*\u0002)/g);
   return (
     <>
       {parts.map((part, i) =>
+        // eslint-disable-next-line no-control-regex
         part.startsWith("\u0001") ? <mark key={i}>{part.slice(1, -1)}</mark> : <span key={i}>{part.replace(/[\u0001\u0002]/g, "")}</span>,
       )}
     </>

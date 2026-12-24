@@ -14,7 +14,7 @@ import { contentHash } from "@/lib/automation/body";
 import { keyFor, type KeyEnv } from "@/lib/automation/provider";
 import { MAX_TOPICS_PER_ARTICLE, resolveTopicRefs } from "@/lib/topics";
 import type { ToolDefinition, ToolResult } from "@/lib/mcp/protocol";
-import { markdownToSpecialBlocks, specialBlocksToMarkdown, type SpecialBody, type SpecialSource } from "./body";
+import { markdownToSpecialBlocks, specialBlocksToMarkdown, SpecialBodyError, type SpecialBody, type SpecialSource } from "./body";
 import { assignmentOf, categoryGate, specialBrief, specialModeFor, type ProfileAssignment, type SpecialSettings } from "./settings";
 import {
   academicSearch, checkClaim, guardedFetch, htmlToText, injectionSignals, parseFeed, qualityReport, untrusted, validateLinks, webSearch,
@@ -240,7 +240,7 @@ export async function submitSpecialDraft(raw: unknown, ctx: SpecialCtx, deps: Sp
       publishedAt: null, scheduledAt: null, intent: "save", content, note: `AI draft (${profileId})`,
     }, `ai:${profileId}`, { allowPublish: false });
   } catch (error) {
-    const message = error instanceof ContentError ? error.message : error instanceof z.ZodError ? "The special article failed validation." : null;
+    const message = error instanceof ContentError || error instanceof SpecialBodyError ? error.message : error instanceof z.ZodError ? "The special article failed validation." : null;
     if (!message) throw error;
     await store.recordRun({ profileId, tool: "submit_article_draft", outcome: "rejected", reason: message, auth, details: { articleType: "special" } });
     return { ok: false, error: message };
@@ -254,7 +254,7 @@ export async function submitSpecialDraft(raw: unknown, ctx: SpecialCtx, deps: Sp
     return { ok: true, data: { duplicate: true, matchedBy: "idempotency_key", article_id: winner.articleId, flags: winner.flags, status: "unchanged", article_type: "special" } };
   }
   // Move the run's research notes onto the article.
-  await (await getSql())`update special_research set collection_key = ${`article:${saved.id}`} where collection_key = ${input.idempotency_key}`.catch(() => undefined);
+  await (await getSql())`update special_research set collection_key = ${`article:${saved.id}`} where collection_key = ${input.idempotency_key} and (profile_id = ${profileId} or profile_id is null)`.catch(() => undefined);
   await store.recordRun({ profileId, tool: "submit_article_draft", outcome: "drafted", reason: flags.length ? `flags: ${flags.join(", ")}` : "", articleId: saved.id, auth, details: { articleType: "special", version: saved.version, words: saved.wordCount, notes: input.notes ?? "", sources: content.sources.length } });
   let auto: { published: boolean; status: string; reasons: string[] } = { published: false, status: "draft", reasons: [] };
   if (ctx.settings.publishBehaviour === "auto-if-passes") {
@@ -274,8 +274,16 @@ export async function submitSpecialDraft(raw: unknown, ctx: SpecialCtx, deps: Sp
   };
 }
 
-async function collectionFor(raw: string | undefined, articleId?: string): Promise<string> {
-  if (articleId) return `article:${articleId}`;
+async function collectionFor(
+  raw: string | undefined,
+  articleId: string | undefined,
+  deps: Pick<SpecialDeps, "profileId" | "isMaster" | "loadSettings">,
+): Promise<string> {
+  if (articleId) {
+    const [repo, settings] = await Promise.all([import("@/content/repository.server"), deps.loadSettings(deps.profileId)]);
+    await repo.getArticleForAi(articleId, { profileId: deps.profileId, isMaster: deps.isMaster, editAllDrafts: settings.aiMayEditAllDrafts }, "edit");
+    return `article:${articleId}`;
+  }
   if (!raw) throw new Error("Pass `collection` (your idempotency_key) or `article_id`.");
   return raw;
 }
@@ -369,7 +377,7 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
           const body = passages ? passages.map((c) => c.text).join("\n\n…\n\n") : text.slice(0, 40_000);
           const signals = injectionSignals(text);
           if (p.data.collection || p.data.article_id) {
-            const key = await collectionFor(p.data.collection, p.data.article_id);
+            const key = await collectionFor(p.data.collection, p.data.article_id, deps);
             await (await research()).addResearch(key, "source", { url: got.url, title, published, chars: text.length, injection_signals: signals }, profileId);
           }
           await log("extract_page", "read", { url: got.url, chars: text.length, signals: signals.length });
@@ -403,12 +411,14 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
         const p = citeSchema.safeParse(args ?? {});
         if (!p.success) return invalid(p.error);
         try {
-          const key = await collectionFor(p.data.collection, p.data.article_id);
+          const key = await collectionFor(p.data.collection, p.data.article_id, deps);
           const r = await research();
           if (p.data.action === "add") {
             if (!p.data.source) return { ok: false, error: "Pass `source` to add." };
             const s = p.data.source;
-            if (!/^https:\/\//.test(s.url)) return { ok: false, error: "Citation URLs must be https." };
+            const { unsafeUrlReason } = await import("@/lib/automation/image-fetch");
+            const badUrl = unsafeUrlReason(s.url);
+            if (badUrl) return { ok: false, error: badUrl };
             const existing = await r.readResearch(key, "source");
             const dup = existing.find((e) => e.data.url === s.url || (s.doi && e.data.doi === s.doi));
             if (dup) return { ok: true, data: { id: dup.id, duplicate: true } };
@@ -455,7 +465,7 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
         for (const c of p.data.claims) claims.push(checkClaim(c.claim, await Promise.all(c.urls.map(async (u) => ({ url: u, ...(await load(u)) })))));
         const summary = { supported: claims.filter((c) => c.verdict === "supported").length, partial: claims.filter((c) => c.verdict === "partially-supported").length, unverified: claims.filter((c) => c.verdict === "unverified").length, unavailable: claims.filter((c) => c.verdict === "source-unavailable").length };
         if (p.data.collection || p.data.article_id) {
-          const key = await collectionFor(p.data.collection, p.data.article_id);
+          const key = await collectionFor(p.data.collection, p.data.article_id, deps);
           await (await research()).addResearch(key, "report", { type: "fact-check", at: new Date().toISOString(), summary, claims: JSON.parse(JSON.stringify(claims)) }, profileId);
         }
         await log("fact_check_claims", "checked", summary, p.data.article_id);
@@ -500,7 +510,7 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
             const block = { kind: p.data.kind ?? "bar", title: p.data.title ?? `${p.data.value_columns.join(", ")} by ${p.data.label_column}`, caption: `Source: ${origin}`, data };
             chart = { ...block, svg_preview_bytes: chartSvg(block).length, dataset_key: datasetKey };
             if (p.data.collection || p.data.article_id) {
-              const key = await collectionFor(p.data.collection, p.data.article_id);
+              const key = await collectionFor(p.data.collection, p.data.article_id, deps);
               await (await research()).addResearch(key, "dataset", { origin, datasetKey, columns: stats.columns.map((c) => c.name), rows: stats.rows }, profileId);
             }
           }
@@ -522,6 +532,11 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
         if (!p.success) return invalid(p.error);
         let urls = p.data.urls ?? [];
         if (p.data.article_id) {
+          try {
+            await collectionFor(undefined, p.data.article_id, deps);
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : "That special article is not accessible." };
+          }
           const { readCurrentBody } = await import("./store");
           const { specialLinks } = await import("./body");
           const env = await workerEnv();
@@ -611,7 +626,7 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
         if (!active.active) return { ok: false, error: active.reason ?? "Automation is paused." };
         if (!(await writesAllowed())) return { ok: false, error: "This deployment is read-only for automation." };
         try {
-          const key = await collectionFor(p.data.collection, p.data.article_id);
+          const key = await collectionFor(p.data.collection, p.data.article_id, deps);
           const r = await research();
           const used = (await r.readResearch(key, "resource")).filter((x) => x.data.type === "generated-image").length;
           if (used >= ctx.settings.images.maxPerArticle) return { ok: false, error: `The image limit for this article (${ctx.settings.images.maxPerArticle}) is reached.` };
@@ -767,10 +782,13 @@ export async function specialPublishBlock(articleId: string, mode: "automatic" |
     return error instanceof Error ? error.message : "The special article body is not available.";
   }
   const sql = await getSql();
-  const q = await sql<{ quality: string | null }>`select quality_report as quality from special_article_state where article_id = ${articleId}`.catch(() => []);
+  const q = await sql<{ quality: string | null; version: number }>`select quality_report as quality, current_version as version from special_article_state where article_id = ${articleId}`.catch(() => []);
   try {
-    const parsed = q[0]?.quality ? (JSON.parse(q[0].quality) as { ok?: boolean; blocking?: string[] }) : null;
+    const parsed = q[0]?.quality ? (JSON.parse(q[0].quality) as { ok?: boolean; blocking?: string[]; version?: number }) : null;
     if (!parsed?.ok) return `The special article has not passed its quality report${parsed?.blocking?.length ? ` (${parsed.blocking.join(", ")})` : ""}.`;
+    if (typeof parsed.version === "number" && Number(q[0]?.version) !== parsed.version) {
+      return `The special article quality report is for v${parsed.version}, but the current version is v${q[0]?.version}. Run special_quality_report again before publishing.`;
+    }
   } catch {
     return "The special article has no quality report yet.";
   }

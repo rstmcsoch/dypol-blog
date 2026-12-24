@@ -13,12 +13,12 @@ export const DEFAULT_SCHEDULE: AutomationSchedule = { timezone: "Asia/Kolkata", 
 
 const DAY_INDEX: Record<ScheduleDay, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
-function wallParts(timezone: string, at: Date): { year: number; month: number; day: number; hour: number; minute: number; weekday: number } {
-  const fmt = new Intl.DateTimeFormat("en-US", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short" });
+const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+function wallParts(fmt: Intl.DateTimeFormat, at: Date): { year: number; month: number; day: number; hour: number; minute: number; weekday: number } {
   const parts: Record<string, string> = {};
   for (const p of fmt.formatToParts(at)) parts[p.type] = p.value;
-  const wd: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  return { year: +parts.year, month: +parts.month, day: +parts.day, hour: +parts.hour, minute: +parts.minute, weekday: wd[parts.weekday] ?? 0 };
+  return { year: +parts.year, month: +parts.month, day: +parts.day, hour: +parts.hour, minute: +parts.minute, weekday: WEEKDAY_INDEX[parts.weekday] ?? 0 };
 }
 
 /**
@@ -28,8 +28,10 @@ function wallParts(timezone: string, at: Date): { year: number; month: number; d
  */
 export function nextExpectedRun(schedule: AutomationSchedule, now: Date = new Date()): Date | null {
   if (!schedule.times.length) return null;
+  let fmt: Intl.DateTimeFormat;
   try {
-    wallParts(schedule.timezone, now);
+    fmt = new Intl.DateTimeFormat("en-US", { timeZone: schedule.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short" });
+    wallParts(fmt, now);
   } catch {
     return null;
   }
@@ -41,7 +43,7 @@ export function nextExpectedRun(schedule: AutomationSchedule, now: Date = new Da
   cursor.setSeconds(0, 0);
   cursor.setMinutes(cursor.getMinutes() + 1);
   for (let i = 0; i < 8 * 24 * 60; i++) {
-    const w = wallParts(schedule.timezone, cursor);
+    const w = wallParts(fmt, cursor);
     const hhmm = `${String(w.hour).padStart(2, "0")}:${String(w.minute).padStart(2, "0")}`;
     if (wanted.has(hhmm) && (!allowed || allowed.has(w.weekday))) return new Date(cursor);
     cursor.setMinutes(cursor.getMinutes() + 1);

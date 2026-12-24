@@ -34,6 +34,7 @@ export async function guardedFetch(url: string, opts: { fetcher?: FetchLike; max
     }
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
       clearTimeout(timer);
+      await res.body?.cancel().catch(() => undefined);
       current = new URL(res.headers.get("location") as string, current).toString();
       continue;
     }
@@ -43,7 +44,11 @@ export async function guardedFetch(url: string, opts: { fetcher?: FetchLike; max
       return { url: current, status: res.status, contentType: type, bytes: new Uint8Array() };
     }
     const declared = Number(res.headers.get("content-length") ?? 0);
-    if (declared > maxBytes) { clearTimeout(timer); throw new ResearchError(`The response is too large (${declared} bytes; limit ${maxBytes}).`); }
+    if (declared > maxBytes) {
+      clearTimeout(timer);
+      await res.body.cancel().catch(() => undefined);
+      throw new ResearchError(`The response is too large (${declared} bytes; limit ${maxBytes}).`);
+    }
     const reader = res.body.getReader();
     const parts: Uint8Array[] = [];
     let size = 0;
@@ -71,9 +76,10 @@ export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
     if (e[0] === "#") {
       const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : "";
+      return Number.isFinite(n) && n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : "";
     }
-    return ENTITIES[e.toLowerCase()] ?? m;
+    const lower = e.toLowerCase();
+    return Object.hasOwn(ENTITIES, lower) ? ENTITIES[lower] : m;
   });
 }
 

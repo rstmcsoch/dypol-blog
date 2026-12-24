@@ -147,11 +147,14 @@ export async function confirmTotp(sql: Sql, keyMaterial: string, user: AdminUser
 
 export async function replaceRecoveryCodes(sql: Sql, userId: number): Promise<string[]> {
   const codes = generateRecoveryCodes(10);
-  await sql`delete from admin_recovery_codes where user_id = ${userId}`;
+  const hashed = await Promise.all(codes.map((code) => hashRecoveryCode(code)));
   const now = nowSeconds();
-  for (const code of codes) {
-    await sql`insert into admin_recovery_codes (user_id, code_hash, used_at, created_at) values (${userId}, ${await hashRecoveryCode(code)}, null, ${now})`;
-  }
+  await sql`delete from admin_recovery_codes where user_id = ${userId}`;
+  await Promise.all(
+    hashed.map((codeHash) =>
+      sql`insert into admin_recovery_codes (user_id, code_hash, used_at, created_at) values (${userId}, ${codeHash}, null, ${now})`,
+    ),
+  );
   return codes;
 }
 

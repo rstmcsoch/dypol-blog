@@ -134,9 +134,12 @@ export async function isSpecial(sql: StoreSql, id: string): Promise<boolean> {
 export async function saveSpecialBody(deps: SaveDeps, input: { id: string | null; content: unknown; by: string; note?: string; newId?: () => string }) {
   const content = sanitizeSpecialContent(input.content);
   if (deps.mediaInfo) {
-    for (const block of content.blocks) {
-      if (block.type !== "image") continue;
-      const info = await deps.mediaInfo(block.mediaId);
+    const infoFn = deps.mediaInfo;
+    const imageBlocks = content.blocks.filter((b): b is Extract<typeof b, { type: "image" }> => b.type === "image");
+    const infos = await Promise.all(imageBlocks.map((block) => infoFn(block.mediaId)));
+    for (let i = 0; i < imageBlocks.length; i += 1) {
+      const block = imageBlocks[i];
+      const info = infos[i];
       if (!info) throw new SpecialStoreError(`Image ${block.mediaId} is not in the media library. Upload it first.`);
       if (info.width) block.width = info.width;
       if (info.height) block.height = info.height;
@@ -156,7 +159,9 @@ export async function saveSpecialBody(deps: SaveDeps, input: { id: string | null
     saved = await deps.saveRows(id, isNew);
     await commitPointer(deps.sql, id, written, input.by, input.note ?? "");
   } catch (error) {
-    await deps.bucket.delete(written.key).catch(() => undefined);
+    const msg = error instanceof Error ? error.message : "";
+    const versionConflict = /unique constraint|primary key/i.test(msg) && /special_article_versions/i.test(msg);
+    if (!versionConflict) await deps.bucket.delete(written.key).catch(() => undefined);
     throw error;
   }
   return { ...saved, version, wordCount: written.words };
@@ -203,7 +208,9 @@ export async function restoreVersion(sql: StoreSql, bucket: BucketLike, id: stri
   try {
     await commitPointer(sql, id, written, by, `Restored from v${version}`);
   } catch (error) {
-    await bucket.delete(written.key).catch(() => undefined);
+    const msg = error instanceof Error ? error.message : "";
+    const versionConflict = /unique constraint|primary key/i.test(msg) && /special_article_versions/i.test(msg);
+    if (!versionConflict) await bucket.delete(written.key).catch(() => undefined);
     throw error;
   }
   return { version: next, restoredFrom: version };
@@ -212,7 +219,7 @@ export async function restoreVersion(sql: StoreSql, bucket: BucketLike, id: stri
 export async function writeAutosave(sql: StoreSql, bucket: BucketLike, id: string, content: unknown) {
   const clean = sanitizeSpecialContent(content);
   const json = JSON.stringify(buildBody(id, 0, clean));
-  if (json.length > SPECIAL_MAX_BODY_BYTES) throw new SpecialStoreError("Autosave is too large.");
+  if (new TextEncoder().encode(json).byteLength > SPECIAL_MAX_BODY_BYTES) throw new SpecialStoreError("Autosave is too large.");
   await bucket.put(autosaveKey(id), json, { httpMetadata: { contentType: "application/json; charset=utf-8" } });
   const now = new Date().toISOString();
   await sql`update special_article_state set autosave_at = ${now} where article_id = ${id}`;

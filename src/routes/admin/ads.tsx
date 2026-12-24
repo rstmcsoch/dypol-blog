@@ -67,8 +67,8 @@ function AdsAdmin() {
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const now = Date.now();
-  const dirty = JSON.stringify(s) !== JSON.stringify(saved);
+  const [now] = useState(() => Date.now());
+  const dirty = useMemo(() => JSON.stringify(s) !== JSON.stringify(saved), [s, saved]);
   const warnings = useMemo(() => densityWarnings(s, now), [s, now]);
 
   async function save(next: AdsSettings = s, reason = "save") {
@@ -1064,11 +1064,17 @@ function StatsTab({ s }: { s: AdsSettings }) {
     return [...m.entries()].sort((a, b) => b[1].imp - a[1].imp);
   }, [rows]);
   const csv = () => {
-    const lines = ["day,slot,creative,sponsor,impressions,clicks", ...(rows ?? []).map((r) => [r.day, r.slot, r.creative, r.sponsor, r.impressions, r.clicks].join(","))];
+    const cell = (v: string | number) => {
+      const s = String(v ?? "");
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = ["day,slot,creative,sponsor,impressions,clicks", ...(rows ?? []).map((r) => [r.day, r.slot, r.creative, r.sponsor, r.impressions, r.clicks].map(cell).join(","))];
+    const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+    a.href = url;
     a.download = `ad-stats-${days}d.csv`;
     a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
     <div className="stack">

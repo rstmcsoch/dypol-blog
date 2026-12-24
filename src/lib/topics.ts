@@ -169,5 +169,5 @@ export const TOPIC_FILING_GUIDANCE: Record<string, string> = {
 };
 
 export function filingGuidance(slug: string, description = ""): string {
-  return TOPIC_FILING_GUIDANCE[slug] ?? description;
+  return Object.hasOwn(TOPIC_FILING_GUIDANCE, slug) ? TOPIC_FILING_GUIDANCE[slug] : description;
 }

@@ -30,7 +30,6 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend,
   Cell,
   PieChart,
   Pie,
@@ -90,6 +89,7 @@ export const Route = createFileRoute("/admin/stats")({
       articleId: typeof search.articleId === "string" ? search.articleId : null,
     };
   },
+  loaderDeps: ({ search }) => search,
   loader: async ({ context, deps }) => {
     const desk = (context as { desk?: { session: unknown } }).desk;
     if (!desk?.session) return { error: "not-signed-in" as const };
@@ -116,7 +116,7 @@ export const Route = createFileRoute("/admin/stats")({
 
 function TrendIcon({ trend }: { trend: "up" | "down" | "neutral" | null }) {
   if (trend === "up") return <ArrowUpRight size={13} strokeWidth={2.5} />;
-  if (trend === "down") return <ArrowUpRight size={13} strokeWidth={2.5} rotate={180} />;
+  if (trend === "down") return <ArrowUpRight size={13} strokeWidth={2.5} style={{ transform: "rotate(90deg)" }} />;
   return <Minus size={13} strokeWidth={2.5} />;
 }
 
@@ -278,8 +278,8 @@ function LineTrendChart({
             <Line type="monotoneX" dataKey="current" name="This period" stroke={COLORS[0]} strokeWidth={2} dot={data.length <= 2} connectNulls isAnimationActive={false} />
             {annotations
               .filter((a) => data.some((d) => d.date === a.date))
-              .map((a) => (
-                <ReferenceLine key={`${a.date}-${a.note}`} x={shortDate(a.date)} stroke="#b5891a" strokeDasharray="2 3" ifOverflow="extendDomain">
+              .map((a, i) => (
+                <ReferenceLine key={`${a.date}-${a.note}-${i}`} x={shortDate(a.date)} stroke="#b5891a" strokeDasharray="2 3" ifOverflow="extendDomain">
                   <title>{a.note}</title>
                 </ReferenceLine>
               ))}
@@ -874,11 +874,11 @@ function StatsPage() {
   const period = overview.period;
 
   const handlePreset = (next: DatePreset) => {
-    void router.navigate({ to: "/admin/stats", search: { preset: next, from: undefined, to: undefined, page: "1" } });
+    void router.navigate({ to: "/admin/stats", search: { ...search, preset: next, from: undefined, to: undefined, page: "1" } as Search });
   };
 
   const handleCustom = (from: string, to: string) => {
-    void router.navigate({ to: "/admin/stats", search: { preset: "custom", from, to, page: "1" } });
+    void router.navigate({ to: "/admin/stats", search: { ...search, preset: "custom", from, to, page: "1" } as Search });
   };
 
   const handleSort = (key: string) => {
@@ -1159,6 +1159,7 @@ function StatsPage() {
           <div className="adm-table-actions">
             <input
               type="search"
+              aria-label="Search articles by title or slug"
               placeholder="Search title or slug…"
               defaultValue={search.q ?? ""}
               onChange={(e) => void router.navigate({ to: "/admin/stats", search: { ...search, q: e.target.value, page: "1" } as Search })}

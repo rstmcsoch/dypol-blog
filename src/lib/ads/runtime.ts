@@ -190,7 +190,7 @@ export function isolatedFrame(html: string, w: number, h: number): HTMLIFrameEle
 }
 
 /* Inside an isolated frame: tell the page whether anything rendered (5 s), or right away when every script was blocked. */
-const FILL_REPORTER = `<script>(function(){var d=0,n=0,f=0;function has(){var l=document.querySelectorAll("iframe,img,video,canvas,object,embed");for(var i=0;i<l.length;i++){var r=l[i].getBoundingClientRect();if(r.width>1&&r.height>1)return 1}return 0}function s(v){if(d)return;d=1;try{parent.postMessage({dypolAdFill:v},"*")}catch(e){}}document.addEventListener("error",function(e){var t=e.target;if(t&&t.tagName==="SCRIPT"){f++;setTimeout(function(){n=document.querySelectorAll("script[src]").length;if(f>=n&&!has())s(0)},50)}},true);setTimeout(function(){s(has())},5000)})()<\/script>`;
+const FILL_REPORTER = `<script>(function(){var d=0,n=0,f=0;function has(){var l=document.querySelectorAll("iframe,img,video,canvas,object,embed");for(var i=0;i<l.length;i++){var r=l[i].getBoundingClientRect();if(r.width>1&&r.height>1)return 1}return 0}function s(v){if(d)return;d=1;try{parent.postMessage({dypolAdFill:v},"*")}catch(e){}}document.addEventListener("error",function(e){var t=e.target;if(t&&t.tagName==="SCRIPT"){f++;setTimeout(function(){n=document.querySelectorAll("script[src]").length;if(f>=n&&!has())s(0)},50)}},true);setTimeout(function(){s(has())},5000)})()</` + `script>`;
 
 /** Collapse an isolated frame that reports no fill. */
 export function watchIsolated(frame: HTMLIFrameElement, onEmpty: () => void): () => void {
@@ -263,19 +263,26 @@ export function watchFill(frame: HTMLElement, opts: { timeoutMs?: number; onEmpt
   };
   const mo = new MutationObserver(check);
   mo.observe(frame, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-ad-status"] });
+  let disposed = false;
+  let innerTimer = 0;
+  let onSlotRenderEnded: ((e: { isEmpty: boolean; slot: { getSlotElementId(): string } }) => void) | null = null;
   const gt = (window as unknown as { googletag?: GoogleTag }).googletag;
   if (gt?.cmd) {
-    safe(() => gt.cmd!.push(() => gt.pubads?.().addEventListener("slotRenderEnded", (e) => {
+    onSlotRenderEnded = (e) => {
+      if (disposed) return;
       const el = document.getElementById(e.slot.getSlotElementId());
       if (el && frame.contains(el)) settle(e.isEmpty);
-    })), undefined);
+    };
+    safe(() => gt.cmd!.push(() => {
+      if (!disposed && onSlotRenderEnded) gt.pubads?.().addEventListener("slotRenderEnded", onSlotRenderEnded);
+    }), undefined);
   }
   const timer = window.setTimeout(() => {
     if (settled) return;
     const ins = frame.querySelector("ins.adsbygoogle");
     if (ins && !ins.getAttribute("data-ad-status")) {
       // AdSense still working: give it more time, then decide by content.
-      window.setTimeout(() => settle(!frame.querySelector("iframe")), 5000);
+      innerTimer = window.setTimeout(() => settle(!frame.querySelector("iframe")), 5000);
       return;
     }
     const filled = Array.from(frame.querySelectorAll("iframe, img, video, canvas, object, embed")).some((el) => {
@@ -286,8 +293,13 @@ export function watchFill(frame: HTMLElement, opts: { timeoutMs?: number; onEmpt
   }, opts.timeoutMs ?? 5000);
   check();
   return () => {
+    disposed = true;
     mo.disconnect();
     window.clearTimeout(timer);
+    if (innerTimer) window.clearTimeout(innerTimer);
+    if (onSlotRenderEnded) {
+      safe(() => (gt?.pubads?.() as unknown as { removeEventListener?: (t: string, fn: unknown) => void })?.removeEventListener?.("slotRenderEnded", onSlotRenderEnded), undefined);
+    }
   };
 }
 
@@ -358,9 +370,14 @@ export function whenNear(el: HTMLElement, fn: () => void, rootMargin = "250px"):
 }
 
 // ---------- layout rules (soft, owner-editable) ----------
-const firstScreen = { decided: false, used: 0 };
+const firstScreen = { decided: false, used: 0, armed: false };
 function armFirstScreen(): void {
-  if (typeof window !== "undefined") window.addEventListener("scroll", () => { firstScreen.decided = true; }, { once: true, passive: true });
+  if (typeof window === "undefined" || firstScreen.armed) return;
+  firstScreen.armed = true;
+  window.addEventListener("scroll", () => {
+    firstScreen.armed = false;
+    firstScreen.decided = true;
+  }, { once: true, passive: true });
 }
 armFirstScreen();
 
@@ -369,12 +386,16 @@ function activeSlots(): HTMLElement[] {
 }
 
 function contentBetween(a: Element, b: Element): boolean {
-  const range = document.createRange();
-  range.setStartAfter(a);
-  range.setEndBefore(b);
-  const frag = range.cloneContents();
-  frag.querySelectorAll(".ad-slot, .ad-cell, [hidden], script, style, template").forEach((n) => n.remove());
-  return (frag.textContent ?? "").replace(/\s+/g, "").length > 0 || !!frag.querySelector("img, picture, video, svg");
+  try {
+    const range = document.createRange();
+    range.setStartAfter(a);
+    range.setEndBefore(b);
+    const frag = range.cloneContents();
+    frag.querySelectorAll(".ad-slot, .ad-cell, [hidden], script, style, template").forEach((n) => n.remove());
+    return (frag.textContent ?? "").replace(/\s+/g, "").length > 0 || !!frag.querySelector("img, picture, video, svg");
+  } catch {
+    return true;
+  }
 }
 
 /** True when the owner's rules say this slot should stay empty here. */

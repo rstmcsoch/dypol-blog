@@ -14,12 +14,13 @@ export const Route = createFileRoute("/admin/api/cloud/callback/$provider")({
         } catch {
           return new Response("Sign in to the admin panel first.", { status: 401, headers: { "cache-control": "no-store" } });
         }
+        const { writesAllowed } = await import("@/lib/write-guard.server");
+        if (!(await writesAllowed())) return back("This deployment is read-only.", false);
         const cloud = await import("@/content/cloud.server");
         const p = params.provider;
         if (!cloud.isOAuthCloud(p)) return back("Unknown provider.", false);
         const error = url.searchParams.get("error");
         if (error) {
-          await cloud.markCloudError(p, `Authorization was declined (${error}).`);
           return back(`Authorization was declined (${error}).`, false);
         }
         const code = url.searchParams.get("code");

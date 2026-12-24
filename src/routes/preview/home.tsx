@@ -31,7 +31,13 @@ function HomePreview() {
       const msg = event.data as { type?: string; draft?: string };
       if (msg?.type !== "dypol-home-draft" || typeof msg.draft !== "string") return;
       const mine = ++seq;
-      void adminHomePreview({ data: JSON.parse(msg.draft) })
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(msg.draft) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      void adminHomePreview({ data: parsed })
         .then((next) => {
           if (mine === seq) setData(next);
         })

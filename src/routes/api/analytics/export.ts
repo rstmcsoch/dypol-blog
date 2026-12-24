@@ -17,9 +17,17 @@ export const Route = createFileRoute("/api/analytics/export")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        await requireAdmin();
+        try {
+          await requireAdmin();
+        } catch (error) {
+          const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 401;
+          return new Response(JSON.stringify({ error: status === 403 ? "Forbidden" : "Unauthorized" }), {
+            status,
+            headers: { "content-type": "application/json", "cache-control": "no-store" },
+          });
+        }
         const url = new URL(request.url);
-        const parsed = ExportQuery.parse({
+        const result = ExportQuery.safeParse({
           table: url.searchParams.get("table"),
           preset: url.searchParams.get("preset") || undefined,
           from: url.searchParams.get("from") || undefined,
@@ -28,6 +36,13 @@ export const Route = createFileRoute("/api/analytics/export")({
           tagId: url.searchParams.get("tagId") || undefined,
           q: url.searchParams.get("q") || undefined,
         });
+        if (!result.success) {
+          return new Response(JSON.stringify({ error: "Invalid export query parameters" }), {
+            status: 400,
+            headers: { "content-type": "application/json", "cache-control": "no-store" },
+          });
+        }
+        const parsed = result.data;
         const { csv, filename } = await analyticsExportCsv({
           table: parsed.table,
           period: { preset: parsed.preset ?? "last-28", from: parsed.from ?? "", to: parsed.to ?? "" },

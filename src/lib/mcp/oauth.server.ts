@@ -101,7 +101,22 @@ function noteApproveFailure(ip: string): void {
   const entry = approveFailures.get(ip);
   if (!entry || entry.resetAt <= now) approveFailures.set(ip, { count: 1, resetAt: now + 60_000 });
   else entry.count += 1;
-  if (approveFailures.size > 500) approveFailures.clear();
+  if (approveFailures.size > 500) {
+    for (const [k, v] of approveFailures) {
+      if (v.resetAt <= now || approveFailures.size > 400) approveFailures.delete(k);
+    }
+  }
+}
+
+async function readJsonCapped(request: Request, maxBytes = 16_384): Promise<Record<string, unknown> | null> {
+  const raw = await request.text().catch(() => "");
+  if (!raw || raw.length > maxBytes) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Dynamic client registration (RFC 7591), public clients only, redirect URIs allow-listed. */
@@ -109,11 +124,9 @@ export async function register(request: Request): Promise<Response> {
   const env = (await workerEnv()) as Env;
   if (!mcpConfigured(env.MCP_TOKEN)) return oauthError("temporarily_unavailable", "MCP is not enabled here.", 503);
   if (await limited(env, request, "oauth")) return oauthError("slow_down", "Too many requests.", 429);
-  let body: { redirect_uris?: unknown; client_name?: unknown };
-  try {
-    body = (await request.json()) as typeof body;
-  } catch {
-    return oauthError("invalid_client_metadata", "Body must be JSON.");
+  const body = await readJsonCapped(request, 16_384);
+  if (!body) {
+    return oauthError("invalid_client_metadata", "Body must be JSON under 16 KB.");
   }
   const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u): u is string => typeof u === "string" && u.length <= 500) : [];
   const extra = await extraClientHosts(env);
@@ -256,6 +269,7 @@ export async function authorize(request: Request): Promise<Response> {
   const env = (await workerEnv()) as Env;
   if (!mcpConfigured(env.MCP_TOKEN)) return new Response("MCP is not enabled on this deployment.", { status: 503 });
   if (request.method === "GET") {
+    if (await limited(env, request, "oauth-get")) return new Response("Too many requests.", { status: 429, headers: noStore });
     const url = new URL(request.url);
     const params = await readParams((k) => url.searchParams.get(k), env);
     if (typeof params === "string") return new Response(params, { status: 400, headers: noStore });
@@ -286,15 +300,15 @@ export async function authorize(request: Request): Promise<Response> {
   if (crossOrigin) {
     return new Response("Cross-origin authorization submissions are not accepted.", { status: 403, headers: noStore });
   }
+  if (await limited(env, request, "oauth-approve")) return new Response("Too many attempts. Try again in a minute.", { status: 429, headers: noStore });
+  const approveIp = request.headers.get("cf-connecting-ip") ?? "unknown";
+  if (approveThrottled(approveIp)) return new Response("Too many failed attempts. Try again in a minute.", { status: 429, headers: noStore });
   const form = await request.formData();
   const params = await readParams((k) => {
     const v = form.get(k);
     return typeof v === "string" ? v : null;
   }, env);
   if (typeof params === "string") return new Response(params, { status: 400, headers: noStore });
-  if (await limited(env, request, "oauth-approve")) return page(params, "Too many attempts. Try again in a minute.", 429);
-  const approveIp = request.headers.get("cf-connecting-ip") ?? "unknown";
-  if (approveThrottled(approveIp)) return page(params, "Too many failed attempts. Try again in a minute.", 429);
   const secret = form.get("owner_secret");
   const { deskSessionFromCookieHeader } = await import("@/lib/auth/admin.server");
   const { profileResolver, oauthClientById } = await import("@/content/automation.server");
@@ -393,14 +407,14 @@ export async function token(request: Request): Promise<Response> {
   const type = request.headers.get("content-type") ?? "";
   let get: (k: string) => string;
   if (type.includes("application/json")) {
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = await readJsonCapped(request, 16_384);
+    if (!body) return oauthError("invalid_request", "Body must be JSON under 16 KB.", 400);
     get = (k) => (typeof body[k] === "string" ? (body[k] as string) : "");
   } else {
-    const form = await request.formData().catch(() => new FormData());
-    get = (k) => {
-      const v = form.get(k);
-      return typeof v === "string" ? v : "";
-    };
+    const raw = await request.text().catch(() => "");
+    if (raw.length > 16_384) return oauthError("invalid_request", "Request body is too large.", 413);
+    const params = new URLSearchParams(raw);
+    get = (k) => params.get(k) ?? "";
   }
   const creds = readClientCredentials(request, get);
   if (creds.mismatch) return oauthError("invalid_client", "client_id does not match the Authorization header.", 401);

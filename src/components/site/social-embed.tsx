@@ -5,12 +5,20 @@ const loaded = new Map<string, Promise<void>>();
 
 function loadScript(src: string, fresh = false): Promise<void> {
   if (!fresh && loaded.has(src)) return loaded.get(src)!;
+  if (fresh) {
+    document.querySelectorAll<HTMLScriptElement>(`script[data-embed-src="${src}"]`).forEach((el) => el.remove());
+  }
   const p = new Promise<void>((resolve, reject) => {
     const s = document.createElement("script");
     s.src = src;
     s.async = true;
+    s.dataset.embedSrc = src;
     s.onload = () => resolve();
-    s.onerror = () => reject(new Error(`embed script failed: ${src}`));
+    s.onerror = () => {
+      if (loaded.get(src) === p) loaded.delete(src);
+      s.remove();
+      reject(new Error(`embed script failed: ${src}`));
+    };
     document.body.appendChild(s);
   });
   loaded.set(src, p);

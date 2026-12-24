@@ -19,6 +19,6 @@ function EditPiece() {
   const data = Route.useLoaderData();
   if (!data.article) return null;
   return (
-    <ArticleEditor article={data.article} categories={data.categories} tags={data.tags} media={data.media} />
+    <ArticleEditor key={`${data.article.id}-${data.article.updatedAt}`} article={data.article} categories={data.categories} tags={data.tags} media={data.media} />
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Link } from "@tanstack/react-router";
 import { stripCreditsAndSources } from "@/lib/automation/body";
 import { ReadingProgress, TableOfContents, tocEntries } from "./reading-aids";
@@ -20,7 +20,7 @@ export function ArticleView({
   article,
   category,
   topics = [],
-  tags,
+  tags: _tags,
   related,
   neighbors,
   rank,
@@ -46,10 +46,11 @@ export function ArticleView({
   const root = useRef<HTMLElement>(null);
   const asideRef = useRef<HTMLElement>(null);
   useAsideHeight(asideRef);
-  const toc = tocEntries(stripCreditsAndSources(article.blocks));
+  const proseBlocks = useMemo(() => stripCreditsAndSources(article.blocks), [article.blocks]);
+  const toc = useMemo(() => tocEntries(proseBlocks), [proseBlocks]);
   const chipTopics = topics.length ? topics : category ? [category] : [];
   const corrections = article.corrections?.trim();
-  const inserts = useInTextAds(article.blocks);
+  const inserts = useInTextAds(proseBlocks);
   return (
     <article className="article" ref={root}>
       <ReadingProgress target={root} />
@@ -85,7 +86,8 @@ export function ArticleView({
         ) : null}
         <div className={blocks.length > 0 ? "article-layout" : "article-layout article-layout--full"}>
           <ArticleBody
-            blocks={article.blocks}
+            blocks={proseBlocks}
+            stripped
             inserts={inserts}
             before={toc.length ? <TableOfContents entries={toc} /> : null}
             after={
@@ -159,19 +161,20 @@ export function ArticleView({
 }
 
 /** t148: A1 after paragraph N, then A2 (repeated up to the owner's max), only at a natural break (before a paragraph or heading). */
-function useInTextAds(blocks: Article["blocks"]): Record<number, ReactNode> | undefined {
+function useInTextAds(prose: Article["blocks"]): Record<number, ReactNode> | undefined {
   const ads = useAds();
   const a1 = useSlotActive("A1");
   const a2 = useSlotActive("A2");
-  if (!a1 && !a2) return undefined;
-  const prose = stripCreditsAndSources(blocks);
-  const rules = ads?.rules ?? { maxInText: 2, paragraphsBetween: 2, firstAfterParagraph: 2, a2MinParagraphs: 5 };
-  const shapes = prose.map((b) => ({ type: b.type, embed: b.type === "paragraph" && !!parseEmbed(b.text) }));
-  const out: Record<number, ReactNode> = {};
-  inTextPositions(shapes, rules).forEach((index, n) => {
-    out[index] = n === 0 ? <AdSlot id="A1" /> : <AdSlot id="A2" occurrence={n - 1} />;
-  });
-  return out;
+  return useMemo(() => {
+    if (!a1 && !a2) return undefined;
+    const rules = ads?.rules ?? { maxInText: 2, paragraphsBetween: 2, firstAfterParagraph: 2, a2MinParagraphs: 5 };
+    const shapes = prose.map((b) => ({ type: b.type, embed: b.type === "paragraph" && !!parseEmbed(b.text) }));
+    const out: Record<number, ReactNode> = {};
+    inTextPositions(shapes, rules).forEach((index, n) => {
+      out[index] = n === 0 ? <AdSlot id="A1" /> : <AdSlot id="A2" occurrence={n - 1} />;
+    });
+    return out;
+  }, [a1, a2, ads?.rules, prose]);
 }
 
 /** t167: publish the sidebar's height so its sticky offset can keep its bottom (the ad) on screen. */

@@ -30,7 +30,8 @@ export function decodeEntities(s: string): string {
       if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return m;
       return String.fromCodePoint(code);
     }
-    return NAMED[body] ?? NAMED[body.toLowerCase()] ?? m;
+    const lower = body.toLowerCase();
+    return (Object.hasOwn(NAMED, body) ? NAMED[body] : undefined) ?? (Object.hasOwn(NAMED, lower) ? NAMED[lower] : undefined) ?? m;
   });
 }
 
@@ -40,7 +41,8 @@ export function safeHref(raw: string): string | null {
   if (/^https?:\/\/[^\s]+$/i.test(href)) return href;
   if (/^www\.[^\s]+\.[^\s]+$/i.test(href)) return `https://${href}`;
   if (/^mailto:[^\s@]+@[^\s@]+$/i.test(href)) return href;
-  if (/^\/(?!\/)[^\s]*$/.test(href) || /^#[^\s]*$/.test(href)) return href;
+  // eslint-disable-next-line no-control-regex
+  if ((/^\/(?!\/)[^\s\\]*$/.test(href) && !/[\u0000-\u001f\u007f]/.test(href)) || /^#[^\s]*$/.test(href)) return href;
   return null;
 }
 
@@ -90,7 +92,7 @@ function findClose(s: string, delim: string, from: number): number {
   return -1;
 }
 
-export function parseInline(src: string, depth = 0): InlineNode[] {
+export function parseInline(src: string, depth = 0, inLink = false): InlineNode[] {
   const out: InlineNode[] = [];
   let buf = "";
   const flush = () => {
@@ -121,7 +123,7 @@ export function parseInline(src: string, depth = 0): InlineNode[] {
       }
     }
     // Autolink <https://…>.
-    if (ch === "<") {
+    if (ch === "<" && !inLink) {
       const m = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i.exec(s.slice(i));
       const href = m ? safeHref(m[1]) : null;
       if (m && href) {
@@ -132,7 +134,7 @@ export function parseInline(src: string, depth = 0): InlineNode[] {
       }
     }
     // [label](url "title")
-    if (ch === "[" && depth < 4) {
+    if (ch === "[" && depth < 4 && !inLink && s.indexOf("]", i + 1) !== -1) {
       let level = 0;
       let j = i;
       for (; j < s.length; j++) {
@@ -149,24 +151,27 @@ export function parseInline(src: string, depth = 0): InlineNode[] {
           const label = s.slice(i + 1, j);
           const href = safeHref(m[1]);
           flush();
-          if (href) out.push({ t: "link", href, ...(m[2] ? { title: decodeEntities(m[2]) } : {}), c: parseInline(label, depth + 1) });
-          else out.push(...parseInline(label, depth + 1));
+          if (href) out.push({ t: "link", href, ...(m[2] ? { title: decodeEntities(m[2]) } : {}), c: parseInline(label, depth + 1, true) });
+          else out.push(...parseInline(label, depth + 1, inLink));
           i = j + 1 + m[0].length;
           continue;
         }
       }
     }
     // Bare URL.
-    if ((ch === "h" || ch === "H" || ch === "w" || ch === "W") && !isWord(s[i - 1])) {
-      const m = /^(?:https?:\/\/|www\.)[^\s<>"]+/i.exec(s.slice(i));
-      if (m) {
-        const url = trimUrl(m[0]);
-        const href = safeHref(url);
-        if (href && url.length > 4) {
-          flush();
-          out.push({ t: "link", href, c: [{ t: "text", v: url }] });
-          i += url.length;
-          continue;
+    if (!inLink && (ch === "h" || ch === "H" || ch === "w" || ch === "W") && !isWord(s[i - 1])) {
+      const head = s.slice(i, i + 4).toLowerCase();
+      if (head === "http" || head === "www.") {
+        const m = /^(?:https?:\/\/|www\.)[^\s<>"]+/i.exec(s.slice(i));
+        if (m) {
+          const url = trimUrl(m[0]);
+          const href = safeHref(url);
+          if (href && url.length > 4) {
+            flush();
+            out.push({ t: "link", href, c: [{ t: "text", v: url }] });
+            i += url.length;
+            continue;
+          }
         }
       }
     }

@@ -94,11 +94,16 @@ export function zipEntries(bytes: Uint8Array): Map<string, () => Promise<Uint8Ar
   return out;
 }
 
+function safeCodePoint(code: number, fallback: string): string {
+  if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return fallback;
+  return String.fromCodePoint(code);
+}
+
 export function decodeXmlText(s: string): string {
   return s
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (m, d) => safeCodePoint(Number(d), m))
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => safeCodePoint(parseInt(h, 16), m))
     .replace(/&amp;/g, "&");
 }
 
@@ -128,6 +133,8 @@ async function pptxText(bytes: Uint8Array): Promise<string> {
   return out.join("\n");
 }
 
+const MAX_XLSX_COLS = 512;
+
 /** XLSX -> rows of the first sheets (shared strings resolved). */
 export async function xlsxRows(bytes: Uint8Array, maxRows = 5000): Promise<{ sheet: string; rows: string[][] }[]> {
   const z = zipEntries(bytes);
@@ -150,6 +157,7 @@ export async function xlsxRows(bytes: Uint8Array, maxRows = 5000): Promise<{ she
         const attrs = c[1];
         const ref = /r="([A-Z]+)\d+"/.exec(attrs)?.[1] ?? "";
         const col = ref ? [...ref].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : cells.length;
+        if (col < 0 || col >= MAX_XLSX_COLS) continue;
         const v = /<v>([^<]*)<\/v>/.exec(c[2] ?? "")?.[1] ?? /<t[^>]*>([^<]*)<\/t>/.exec(c[2] ?? "")?.[1] ?? "";
         const value = /t="s"/.test(attrs) ? (shared[Number(v)] ?? "") : decodeXmlText(v);
         while (cells.length < col) cells.push("");
@@ -204,7 +212,7 @@ async function pdfText(bytes: Uint8Array, maxChars: number): Promise<string> {
   const raw = latin1(bytes);
   const out: string[] = [];
   let total = 0;
-  const re = /<<([^]*?)>>\s*stream\r?\n/g;
+  const re = /<<([^]{0,4096}?)>>\s*stream\r?\n/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(raw)) && total < maxChars) {
     const start = m.index + m[0].length;
@@ -218,7 +226,7 @@ async function pdfText(bytes: Uint8Array, maxChars: number): Promise<string> {
     const content = latin1(data);
     if (!/(Tj|TJ)\b/.test(content)) continue;
     const texts: string[] = [];
-    for (const t of content.matchAll(/\[((?:\([^)]*\)|[^\]])*)\]\s*TJ|\(((?:\\.|[^\\)])*)\)\s*(?:Tj|')|(T\*|Td|TD|ET)\b/g)) {
+    for (const t of content.matchAll(/\[((?:\((?:\\.|[^\\)])*\)|[^\]\\(])*)\]\s*TJ|\(((?:\\.|[^\\)])*)\)\s*(?:Tj|')|(T\*|Td|TD|ET)\b/g)) {
       if (t[3]) { texts.push("\n"); continue; }
       const piece = t[1] !== undefined ? [...t[1].matchAll(/\(((?:\\.|[^\\)])*)\)/g)].map((x) => x[1]).join("") : (t[2] ?? "");
       texts.push(piece.replace(/\\([nrtbf()\\]|\d{1,3})/g, (_, e: string) => (/^\d/.test(e) ? String.fromCharCode(parseInt(e, 8)) : ({ n: "\n", r: "", t: "\t", b: "", f: "", "(": "(", ")": ")", "\\": "\\" } as Record<string, string>)[e] ?? e)));
@@ -247,6 +255,17 @@ export async function extractText(bytes: Uint8Array, name: string, mime = "", ma
   return { kind, text: truncated ? textValue.slice(0, maxChars) : textValue, truncated, chars: Math.min(textValue.length, maxChars) };
 }
 
+function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let pos = 0;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count += 1;
+    pos += needle.length;
+  }
+  return count;
+}
+
 /** Splits text into ~size-char chunks on paragraph boundaries and returns the ones that best match the query. */
 export function relevantChunks(textValue: string, query: string, opts: { size?: number; max?: number } = {}): { index: number; text: string; score: number }[] {
   const size = opts.size ?? 1200;
@@ -263,7 +282,7 @@ export function relevantChunks(textValue: string, query: string, opts: { size?: 
   const terms = query.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((t) => t.length > 2);
   const scored = chunks.map((c, index) => {
     const low = c.toLowerCase();
-    const score = terms.length ? terms.reduce((s, t) => s + (low.split(t).length - 1), 0) : chunks.length - index;
+    const score = terms.length ? terms.reduce((s, t) => s + countOccurrences(low, t), 0) : chunks.length - index;
     return { index, text: c, score };
   });
   return scored.filter((c) => !terms.length || c.score > 0).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, max).sort((a, b) => a.index - b.index);

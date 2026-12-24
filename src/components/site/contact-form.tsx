@@ -13,19 +13,32 @@ declare global {
 
 const SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
+let turnstilePromise: Promise<void> | null = null;
+
 function loadTurnstile(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
-  return new Promise((resolve, reject) => {
+  if (turnstilePromise) return turnstilePromise;
+  turnstilePromise = new Promise<void>((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${SCRIPT}"]`);
-    const script = existing ?? document.createElement("script");
-    script.addEventListener("load", () => resolve());
-    script.addEventListener("error", () => reject(new Error("turnstile")));
-    if (!existing) {
-      script.src = SCRIPT;
-      script.async = true;
-      document.head.appendChild(script);
-    }
+    if (existing) existing.remove();
+    const script = document.createElement("script");
+    script.src = SCRIPT;
+    script.async = true;
+    script.addEventListener("load", () => {
+      if (window.turnstile) resolve();
+      else {
+        turnstilePromise = null;
+        reject(new Error("turnstile"));
+      }
+    });
+    script.addEventListener("error", () => {
+      turnstilePromise = null;
+      script.remove();
+      reject(new Error("turnstile"));
+    });
+    document.head.appendChild(script);
   });
+  return turnstilePromise;
 }
 
 type Status = { kind: "idle" | "sending" | "sent" | "error"; message?: string };
@@ -37,11 +50,19 @@ export function ContactForm() {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const box = useRef<HTMLDivElement>(null);
   const widget = useRef<string | null>(null);
+  const mounted = useRef(true);
 
   useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
     getContactConfig()
-      .then((c) => setSiteKey(c.siteKey))
-      .catch(() => setSiteKey(null));
+      .then((c) => { if (!cancelled) setSiteKey(c.siteKey); })
+      .catch(() => { if (!cancelled) setSiteKey(null); });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -53,12 +74,14 @@ export function ContactForm() {
         widget.current = window.turnstile.render(box.current, {
           sitekey: siteKey,
           action: "contact",
-          callback: (t: string) => setToken(t),
-          "expired-callback": () => setToken(""),
-          "error-callback": () => setToken(""),
+          callback: (t: string) => { if (mounted.current) setToken(t); },
+          "expired-callback": () => { if (mounted.current) setToken(""); },
+          "error-callback": () => { if (mounted.current) setToken(""); },
         });
       })
-      .catch(() => setStatus({ kind: "error", message: "The verification check could not load. Please disable blockers for this page or try again later." }));
+      .catch(() => {
+        if (!cancelled) setStatus({ kind: "error", message: "The verification check could not load. Please disable blockers for this page or try again later." });
+      });
     return () => {
       cancelled = true;
       if (widget.current && window.turnstile) window.turnstile.remove(widget.current);
@@ -82,6 +105,7 @@ export function ContactForm() {
         body: JSON.stringify({ name: data.get("name"), email: data.get("email"), message: data.get("message"), website: data.get("website"), token }),
       });
       const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!mounted.current) return;
       if (res.ok && body.ok) {
         form.reset();
         setStatus({ kind: "sent", message: "Thanks — your message was sent. We'll reply by email if needed." });
@@ -89,9 +113,9 @@ export function ContactForm() {
         setStatus({ kind: "error", message: body.error || "Your message could not be sent. Please try again." });
       }
     } catch {
-      setStatus({ kind: "error", message: "Network error — your message was not sent. Please try again." });
+      if (mounted.current) setStatus({ kind: "error", message: "Network error — your message was not sent. Please try again." });
     } finally {
-      setToken("");
+      if (mounted.current) setToken("");
       if (widget.current && window.turnstile) window.turnstile.reset(widget.current);
     }
   }

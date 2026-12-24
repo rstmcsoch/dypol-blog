@@ -194,8 +194,16 @@ export function cloudTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDefinition[]
           }
           if (!url) return { ok: false, error: "This file has no web link yet. Create one with create_cloud_share_link (if the owner allows) or ask the owner to share it." };
           const resource = { title: name, url, provider: p.data.provider, description: p.data.description ?? "", ...(mime ? { mime } : {}), ...(size ? { size } : {}) };
+          if (p.data.article_id) {
+            const [repo, settings] = await Promise.all([import("@/content/repository.server"), deps.loadSettings(deps.profileId)]);
+            await repo.getArticleForAi(p.data.article_id, { profileId: deps.profileId, isMaster: deps.isMaster, editAllDrafts: settings.aiMayEditAllDrafts }, "edit");
+          }
           const key = p.data.article_id ? `article:${p.data.article_id}` : p.data.collection;
-          if (key) await (await import("./research.server")).addResearch(key, "resource", { type: "cloud", ...resource }, deps.profileId);
+          if (key) {
+            const { writesAllowed } = await import("@/lib/write-guard.server");
+            if (!(await writesAllowed())) return { ok: false, error: "This deployment is read-only." };
+            await (await import("./research.server")).addResearch(key, "resource", { type: "cloud", ...resource }, deps.profileId);
+          }
           return { ok: true, data: { resource, note: "Pass this object in submit_article_draft `resources` (or update_article_draft `resources`)." } };
         } catch (e) {
           return fail(e);
@@ -214,6 +222,8 @@ export function cloudTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDefinition[]
       run: async (args) => {
         const p = shareSchema.safeParse(args ?? {});
         if (!p.success) return { ok: false, error: "Invalid input (confirm must be true)." };
+        const { writesAllowed } = await import("@/lib/write-guard.server");
+        if (!(await writesAllowed())) return { ok: false, error: "This deployment is read-only." };
         try {
           const { api, caps, folders } = await client(p.data.provider);
           if (!caps.includes("share")) return { ok: false, error: "The connection was not granted sharing permission. The owner can reauthorize with 'Allow share links'." };
@@ -240,6 +250,8 @@ export function cloudTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDefinition[]
       run: async (args) => {
         const p = upSchema.safeParse(args ?? {});
         if (!p.success) return { ok: false, error: "Invalid input." };
+        const { writesAllowed } = await import("@/lib/write-guard.server");
+        if (!(await writesAllowed())) return { ok: false, error: "This deployment is read-only." };
         try {
           const { api, caps, folders } = await client(p.data.provider);
           if (!caps.includes("upload")) return { ok: false, error: "The connection was not granted upload permission. The owner can reauthorize with 'Allow uploads'." };

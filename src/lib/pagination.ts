@@ -1,6 +1,7 @@
 /** t115: numbered pagination for /articles and /topics/$slug (?page=N). */
 export function pageHref(basePath: string, page: number): string {
-  return page <= 1 ? basePath : `${basePath}?page=${page}`;
+  if (page <= 1) return basePath;
+  return `${basePath}${basePath.includes("?") ? "&" : "?"}page=${page}`;
 }
 
 /** Visible page numbers: first, last, current ±1, with gaps. */
@@ -19,6 +20,7 @@ export function windowPages(page: number, pages: number): (number | "gap")[] {
 /** ?page= → a positive integer; anything else that is present → -1 (404). */
 export function parsePage(value: unknown): number | undefined {
   if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value === "string" && value.trim() === "") return undefined;
   const n = Number(value);
   return Number.isInteger(n) && n >= 1 ? n : -1;
 }

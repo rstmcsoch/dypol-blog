@@ -7,7 +7,7 @@ import { PagePending } from "@/components/site/states";
 import { useSite } from "@/components/site/use-site";
 import { getHome } from "@/content/public-api";
 import { site as fallbackSite } from "@/content/site";
-import { defaultOgPath, absoluteUrl, CANONICAL_ORIGIN, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, CANONICAL_ORIGIN, jsonLdScript, socialMeta } from "@/lib/seo";
 
 export const Route = createFileRoute("/")({
   loader: () => getHome(),
@@ -30,7 +30,7 @@ export const Route = createFileRoute("/")({
       scripts: [
         {
           type: "application/ld+json",
-          children: JSON.stringify({
+          children: jsonLdScript({
             "@context": "https://schema.org",
             "@type": "WebSite",
             name: current.name,

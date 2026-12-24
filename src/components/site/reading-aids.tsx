@@ -21,12 +21,30 @@ function words(blocks: ArticleBlock[]): number {
   return n;
 }
 
+/** Compute deduplicated HTML ids for all heading blocks in order. */
+export function dedupeHeadingIds(blocks: ArticleBlock[]): Map<number, string> {
+  const seen = new Map<string, number>();
+  const ids = new Map<number, string>();
+  blocks.forEach((b, i) => {
+    if (b.type !== "heading") return;
+    const base = headingId(b.text);
+    if (!base) return;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    ids.set(i, count === 0 ? base : `${base}-${count + 1}`);
+  });
+  return ids;
+}
+
 /** t115: TOC rule — 4+ H2s, or 700+ words with at least 2 H2s. */
 export function tocEntries(blocks: ArticleBlock[]): { id: string; text: string }[] {
-  const h2 = blocks
-    .filter((b): b is Extract<ArticleBlock, { type: "heading" }> => b.type === "heading" && (b.level ?? 2) === 2)
-    .map((b) => ({ id: headingId(b.text), text: inlinePlain(b.text) }))
-    .filter((h) => h.id);
+  const ids = dedupeHeadingIds(blocks);
+  const h2: { id: string; text: string }[] = [];
+  blocks.forEach((b, i) => {
+    if (b.type !== "heading" || (b.level ?? 2) !== 2) return;
+    const id = ids.get(i);
+    if (id) h2.push({ id, text: inlinePlain(b.text) });
+  });
   if (h2.length >= 4 || (h2.length >= 2 && words(blocks) >= 700)) return h2;
   return [];
 }
