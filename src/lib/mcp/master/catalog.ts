@@ -13,7 +13,7 @@ export const MASTER_TOOL_CATALOG: readonly CatalogEntry[] = [
   { name: "get_daily_publishing_report", group: "system", title: "Daily publishing report", hints: { readOnlyHint: true, idempotentHint: true } },
   { name: "get_master_permissions", group: "system", title: "Master permissions", hints: { readOnlyHint: true, idempotentHint: true } },
 
-  { name: "list_all_articles", group: "articles", title: "List all articles", hints: { readOnlyHint: true, idempotentHint: true } },
+  { name: "list_all_articles", group: "articles", title: "List and filter articles", hints: { readOnlyHint: true, idempotentHint: true } },
   { name: "get_full_article", group: "articles", title: "Get full article", hints: { readOnlyHint: true, idempotentHint: true } },
   { name: "create_article", group: "articles", title: "Create article", hints: { destructiveHint: false } },
   { name: "update_article", group: "articles", title: "Update article", hints: { destructiveHint: false, idempotentHint: true } },

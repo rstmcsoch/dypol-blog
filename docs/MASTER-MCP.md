@@ -27,7 +27,7 @@ Rejected operations return an explicit explanation. Pausing a profile blocks fur
 
 ## Tools
 
-Grouped tools include `get_master_overview`, `get_site_health`, `get_activity_feed`, `get_daily_publishing_report`, `get_master_permissions`; article tools including two-stage `preview_article_deletion` / `delete_article`; automation supervision and author tools; agent-task assignment; website configuration (settings, homepage, site text, appearance, pages, topics, tags, ticker, events, media, structured ads, messages); and analytics.
+Grouped tools include `get_master_overview`, `get_site_health`, `get_activity_feed`, `get_daily_publishing_report`, `get_master_permissions`; article tools including `list_all_articles` (filter by `status`/`statuses` such as `draft`, `published`, `unpublished`, `scheduled`; single `date`, preset `period`, or custom `from`/`to` date ranges with `date_field` and `timezone`; `topic`/`tag` by ID, slug or label; `writer`, `article_type`, flags, view/word bounds, sorting, and `limit`/`offset` pagination) and two-stage `preview_article_deletion` / `delete_article`; automation supervision and author tools; agent-task assignment; website configuration (settings, homepage, site text, appearance, pages, topics, tags, ticker, events, media, structured ads, messages); and analytics.
 
 Publishing profiles also have `list_my_agent_tasks`, `claim_agent_task` and `report_agent_task`.
 
@@ -42,4 +42,3 @@ The MCP endpoint is Streamable HTTP and is dual-era. It answers the legacy `init
 Clients should send `Accept: application/json, text/event-stream`. When the client accepts JSON, responses are `application/json`. SSE `message` events are used only when the client asks for `text/event-stream` and not JSON. Each Master tool advertises a JSON Schema `inputSchema` with `"type": "object"` and a `properties` map.
 
 If an agent shows the server as connected but "returned no actions" or lists zero tools, reconnect it after a deploy so it repeats discovery and refreshes the tool list. Use the Master credential from **Settings → Master MCP**, not `MCP_TOKEN` or a publishing profile key — those keep the writer tool set.
-
