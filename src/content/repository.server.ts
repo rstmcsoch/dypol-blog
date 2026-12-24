@@ -1010,6 +1010,7 @@ export type ArticleSummary = {
   featured: boolean;
   hasCover: boolean;
   aiEditAllowed: boolean;
+  authorName: string | null;
   views: number;
   words: number;
   scheduledAt: string | null;
@@ -1140,6 +1141,7 @@ function summarize(article: Article, categories: Category[], grants: Set<string>
     featured: article.featured,
     hasCover: Boolean(article.coverMediaId),
     aiEditAllowed: grants.has(article.id),
+    authorName: article.authorName ?? null,
     views,
     words: article.articleType === "special" ? (article.wordCount ?? 0) : articleWordCount(article),
     scheduledAt: article.scheduledAt ?? null,
