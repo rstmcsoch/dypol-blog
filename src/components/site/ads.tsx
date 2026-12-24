@@ -356,7 +356,10 @@ function AdBox({ r, id, occurrence, wrap }: { r: Resolved; id: SlotId; occurrenc
       cleanups.push(whenNear(el, () => { started = true; load(); }, IN_ARTICLE.has(id) ? "300px" : "250px"));
     });
     cleanups.push(() => cancelAnimationFrame(raf));
-    return () => cleanups.forEach((fn) => fn());
+    return () => {
+      done = true;
+      cleanups.forEach((fn) => fn());
+    };
   }, [showing, useHouse, consentTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

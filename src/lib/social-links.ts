@@ -25,7 +25,8 @@ export function validSocialUrl(platform: SocialPlatform, url: string): boolean {
   if (!value) return true;
   if (value.length > 500) return false;
   if (platform === "email") return /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-  if (platform === "rss" && value.startsWith("/") && !value.startsWith("//")) return true;
+  // eslint-disable-next-line no-control-regex
+  if (platform === "rss" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") && !/[\u0000-\u001f\u007f]/.test(value)) return true;
   try {
     const parsed = new URL(value);
     return parsed.protocol === "https:" && parsed.hostname.includes(".");

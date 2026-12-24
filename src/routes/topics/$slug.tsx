@@ -5,7 +5,7 @@ import { EmptyState, NotFoundState, PagePending } from "@/components/site/states
 import { useSite } from "@/components/site/use-site";
 import { getTopic } from "@/content/public-api";
 import { Pager, pageHref, parsePage } from "@/components/site/pager";
-import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, itemListJsonLd, sitePageTitle, socialMeta, topicMetaDescription } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, itemListJsonLd, jsonLdScript, sitePageTitle, socialMeta, topicMetaDescription } from "@/lib/seo";
 
 export const Route = createFileRoute("/topics/$slug")({
   validateSearch: (search: Record<string, unknown>): { page?: number } => {
@@ -40,13 +40,13 @@ export const Route = createFileRoute("/topics/$slug")({
       scripts: [
         {
           type: "application/ld+json",
-          children: JSON.stringify(
+          children: jsonLdScript(
             breadcrumbJsonLd({ origin, items: [{ name: "Home", path: "/" }, { name: "Topics", path: "/topics" }, { name: loaderData.category.label, path: `/topics/${loaderData.category.slug}` }] }),
           ),
         },
         {
           type: "application/ld+json",
-          children: JSON.stringify(
+          children: jsonLdScript(
             itemListJsonLd({ origin, items: loaderData.articles.map((a) => ({ name: a.title, path: `/articles/${a.slug}` })) }),
           ),
         },

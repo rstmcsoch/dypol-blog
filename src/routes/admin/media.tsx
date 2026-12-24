@@ -3,6 +3,7 @@ import { adminPending } from "@/components/admin/pending";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { errorText } from "@/components/admin/gate";
 import { adminBackfillMedia, adminDeleteMedia, adminMedia, adminUploadMedia } from "@/content/admin-api";
+import { thumbUrl } from "@/lib/media-url";
 
 export const Route = createFileRoute("/admin/media")({
   ...adminPending,
@@ -118,6 +119,10 @@ function MediaDesk() {
               .catch((caught: unknown) => setError(errorText(caught)))
               .finally(() => setPending(false));
           };
+          reader.onerror = () => {
+            setError("Could not read the selected file.");
+            setPending(false);
+          };
           reader.readAsDataURL(file);
         }}
       >
@@ -162,7 +167,14 @@ function MediaDesk() {
           )
           .map((item) => (
           <article key={item.id} className="media-card">
-            <img src={`/media/${item.id}`} alt={item.alt || ""} />
+            <img
+              src={item.hasVariants ? thumbUrl(item.id) : `/media/${item.id}`}
+              alt={item.alt || ""}
+              loading="lazy"
+              decoding="async"
+              width={480}
+              height={360}
+            />
             <div>
               <p>{item.filename}</p>
               <p>{Math.max(1, Math.round(item.bytes / 1024))} KB original{item.usedAsCover ? " · used as a cover" : ""}</p>

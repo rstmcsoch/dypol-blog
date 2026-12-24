@@ -57,18 +57,21 @@ export function imageSize(bytes: Uint8Array, mime: ImageMime): { width: number; 
   }
   if (mime === "image/jpeg") {
     let i = 2;
-    while (i + 9 < bytes.length) {
+    while (i + 9 <= bytes.length) {
       if (bytes[i] !== 0xff) return null;
-      const marker = bytes[i + 1];
-      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-        i += 2;
-        continue;
-      }
-      const len = u16be(i + 2);
+      while (i < bytes.length && bytes[i] === 0xff) i += 1;
+      if (i >= bytes.length) return null;
+      const marker = bytes[i];
+      i += 1;
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 2 > bytes.length) return null;
+      const len = u16be(i);
+      if (len < 2) return null;
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return { height: u16be(i + 5), width: u16be(i + 7) };
+        if (i + 7 > bytes.length) return null;
+        return { height: u16be(i + 3), width: u16be(i + 5) };
       }
-      i += 2 + len;
+      i += len;
     }
     return null;
   }
@@ -79,7 +82,10 @@ export function imageSize(bytes: Uint8Array, mime: ImageMime): { width: number; 
     const b = bytes.subarray(21, 25);
     return { width: 1 + (((b[1] & 0x3f) << 8) | b[0]), height: 1 + (((b[3] & 0xf) << 10) | (b[2] << 2) | ((b[1] & 0xc0) >> 6)) };
   }
-  if (chunk === "VP8 ") return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff };
+  if (chunk === "VP8 ") {
+    if ((bytes[20] & 1) !== 0 || bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+    return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff };
+  }
   return null;
 }
 
@@ -127,14 +133,21 @@ export async function fetchImage(
         headers: { accept: "image/jpeg,image/png,image/webp", "user-agent": `DYPOL-Blog-ImageFetcher/1.0 (+${CANONICAL_ORIGIN})` },
       });
       if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => undefined);
         const location = response.headers.get("location");
         if (!location) throw new ImageIntakeError("Redirect without a location.");
         current = new URL(location, current).toString();
         continue;
       }
-      if (!response.ok || !response.body) throw new ImageIntakeError(`Image fetch failed (${response.status}).`);
+      if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new ImageIntakeError(`Image fetch failed (${response.status}).`);
+      }
       const declared = Number(response.headers.get("content-length") ?? 0);
-      if (declared > MAX_IMAGE_BYTES) throw new ImageIntakeError("Image must be under 10 MB.");
+      if (declared > MAX_IMAGE_BYTES) {
+        await response.body.cancel().catch(() => undefined);
+        throw new ImageIntakeError("Image must be under 10 MB.");
+      }
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;

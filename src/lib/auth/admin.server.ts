@@ -49,16 +49,21 @@ export async function deskConfigured(): Promise<boolean> {
   return (await secrets()) !== null;
 }
 
+let revokedTableReady = false;
+
 /** t79 (SEC-005): server-side logout revocation (hashed nonces in D1). */
 async function sessionRevoked(nonce: string): Promise<boolean> {
   try {
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
-    await sql`create table if not exists revoked_sessions (nonce_hash text primary key, expires_at integer not null)`;
+    if (!revokedTableReady) {
+      await sql`create table if not exists revoked_sessions (nonce_hash text primary key, expires_at integer not null)`;
+      revokedTableReady = true;
+    }
     const { sha256Hex } = await import("@/lib/mcp/consumed.server");
     const hash = await sha256Hex(`desk:${nonce}`);
-    const rows = await sql<{ n: number }>`select count(*)::int as n from revoked_sessions where nonce_hash = ${hash}`;
-    return Number(rows[0]?.n ?? 0) > 0;
+    const rows = await sql`select 1 as ok from revoked_sessions where nonce_hash = ${hash} limit 1`;
+    return rows.length > 0;
   } catch {
     return false; // revocation store unavailable: session HMAC+expiry still gate access
   }

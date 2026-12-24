@@ -12,10 +12,12 @@ type Limiter = { limit(input: { key: string }): Promise<{ success: boolean }> };
  * mint an unlimited number of distinct rows with no reporting value at all.
  */
 const SESSION_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const ARTICLE_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const MAX_BEACON_BYTES = 16_384;
 
 const BeaconPayload = z.object({
   sessionId: z.string().regex(SESSION_ID, "session id must be a URL-safe token"),
-  articleId: z.string().nullable().optional(),
+  articleId: z.string().regex(ARTICLE_ID).nullable().optional(),
   path: z.string().max(200),
   referrer: z.string().max(500).nullable().optional(),
   source: z.enum(["direct", "internal", "referral", "social", "organic", "campaign"]).optional(),
@@ -44,7 +46,7 @@ const SearchPayload = z.object({
  * session id, so nothing ever overwrites an old row: without a sweep both grow
  * for the lifetime of the database. Every dashboard window is at most 12
  * months (the longest preset), so rows older than 400 days are dead weight.
- * Best effort and bounded: at most once an hour per isolate, three statements,
+ * Best effort and bounded: at most once an hour per isolate, four statements,
  * and a failure never fails the beacon (analytics must not break a page).
  */
 const RETENTION_DAYS = 400;
@@ -61,11 +63,18 @@ async function pruneExpiredAnalytics(sql: Awaited<ReturnType<typeof getSql>>): P
     sql`delete from analytics_sessions where last_seen < ${cutoff}`.catch(() => undefined),
     sql`delete from analytics_article_session where date < ${cutoffDate}`.catch(() => undefined),
     sql`delete from analytics_link_clicks where date < ${cutoffDate}`.catch(() => undefined),
+    sql`delete from analytics_search_terms where date < ${cutoffDate}`.catch(() => undefined),
   ]);
 }
 
 function normalizeSearchTerm(q: string): string {
   return q.toLowerCase().normalize("NFKC").replace(/\s+/g, " ").trim().slice(0, 80);
+}
+
+function clickSlugFromPath(to: string): string | null {
+  if (!to.startsWith("/articles/")) return null;
+  const clean = to.slice("/articles/".length).split(/[?#]/, 1)[0]?.replace(/\/+$/, "") ?? "";
+  return clean && !clean.includes("/") ? clean : null;
 }
 
 type BeaconInput = z.infer<typeof BeaconPayload>;
@@ -85,6 +94,9 @@ async function count(request: Request): Promise<Response> {
   const ua = (request.headers.get("user-agent") ?? "").toLowerCase();
   if (/bot|crawl|spider|slurp|facebookexternalhit|preview|headless|lighthouse/i.test(ua)) return none();
 
+  const { writesAllowed } = await import("@/lib/write-guard.server");
+  if (!(await writesAllowed())) return none();
+
   const env = (await import("@/lib/cf-env.server").then((m) => m.workerEnv())) as { MCP_LIMITER?: Limiter };
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   if (env.MCP_LIMITER) {
@@ -95,7 +107,9 @@ async function count(request: Request): Promise<Response> {
   let input: BeaconInput;
   let body: unknown;
   try {
-    body = await request.json();
+    const raw = await request.text();
+    if (raw.length > MAX_BEACON_BYTES) return new Response(null, { status: 413 });
+    body = JSON.parse(raw);
   } catch {
     return new Response(null, { status: 400 });
   }
@@ -123,35 +137,33 @@ async function count(request: Request): Promise<Response> {
     return new Response(null, { status: 400 });
   }
 
-  const date = kolkataDate(new Date().toISOString());
   const now = new Date().toISOString();
+  const date = kolkataDate(now);
   const sql = await getSql();
 
   // Bounded retention sweep (no-op unless an hour has passed in this isolate).
   await pruneExpiredAnalytics(sql).catch(() => undefined);
 
   try {
+    // Country: ISO code from Cloudflare's edge only (no IP stored).
+    const cf = (request as unknown as { cf?: { country?: string } }).cf;
+    const country = typeof cf?.country === "string" && /^[A-Z]{2}$/.test(cf.country) ? cf.country : null;
+
     // Session registry: one row per reader session, aggregates only.
     await sql`
-      insert into analytics_sessions (session_id, started_at, last_seen, source, medium, referrer_domain, device_category, page_views, engaged_seconds, bounced)
-      values (${input.sessionId}, ${now}, ${now}, ${input.source ?? "direct"}, ${input.source === "campaign" ? "cpc" : input.source ?? "direct"}, ${input.referrer ?? ""}, ${input.deviceCategory}, ${input.pageViews}, ${input.engagedSeconds}, ${input.pageViews <= 1 ? 1 : 0})
+      insert into analytics_sessions (session_id, started_at, last_seen, source, medium, referrer_domain, device_category, country, page_views, engaged_seconds, bounced)
+      values (${input.sessionId}, ${now}, ${now}, ${input.source ?? "direct"}, ${input.source === "campaign" ? "cpc" : input.source ?? "direct"}, ${input.referrer ?? ""}, ${input.deviceCategory}, ${country}, ${input.pageViews}, ${input.engagedSeconds}, ${input.pageViews <= 1 ? 1 : 0})
       on conflict (session_id) do update set
         last_seen = excluded.last_seen,
+        country = coalesce(country, excluded.country),
         page_views = page_views + excluded.page_views,
         engaged_seconds = engaged_seconds + excluded.engaged_seconds,
         bounced = case when (page_views + excluded.page_views) <= 1 then 1 else 0 end
     `;
 
-    // Country: ISO code from Cloudflare's edge only (no IP stored).
-    const cf = (request as unknown as { cf?: { country?: string } }).cf;
-    const country = typeof cf?.country === "string" && /^[A-Z]{2}$/.test(cf.country) ? cf.country : null;
-    if (country) {
-      await sql`update analytics_sessions set country = ${country} where session_id = ${input.sessionId} and country is null`;
-    }
-
     if (input.articleId) {
       // Key events (GA4 "engaged" signal): internal article-link clicks.
-      const keyEvents = input.linkClicks.filter((c) => c.to.startsWith("/articles/")).length;
+      const keyEvents = input.linkClicks.filter((c) => c.to.startsWith("/articles/") || c.to.startsWith("/special/")).length;
       await sql`
         insert into analytics_article_session (article_id, date, session_id, page_views, engaged_seconds, engaged_sessions, max_scroll, completed, key_events, first_at, last_at)
         values (${input.articleId}, ${date}, ${input.sessionId}, ${input.pageViews}, ${input.engagedSeconds}, ${input.engagedSession ? 1 : 0}, ${input.maxScroll}, ${input.completed ? 1 : 0}, ${keyEvents}, ${now}, ${now})
@@ -168,20 +180,29 @@ async function count(request: Request): Promise<Response> {
     }
 
     if (input.articleId && input.linkClicks.length > 0) {
+      const clickCounts = new Map<string, number>();
       for (const click of input.linkClicks) {
-        let toArticleId: string | null = null;
-        const slug = click.to.startsWith("/articles/") ? click.to.slice("/articles/".length) : null;
-        if (slug) {
-          const rows = await sql<{ id: string }>`select id from articles where slug = ${slug} limit 1`;
-          toArticleId = rows[0]?.id ?? null;
-        }
-        if (toArticleId) {
-          await sql`
-            insert into analytics_link_clicks (from_article_id, to_article_id, date, clicks)
-            values (${input.articleId}, ${toArticleId}, ${date}, 1)
-            on conflict (from_article_id, to_article_id, date) do update set clicks = clicks + 1
-          `;
-        }
+        const slug = clickSlugFromPath(click.to);
+        if (slug) clickCounts.set(slug, (clickCounts.get(slug) ?? 0) + 1);
+      }
+      const slugs = [...clickCounts.keys()];
+      if (slugs.length > 0) {
+        const placeholders = slugs.map((_, i) => `$${i + 1}`).join(", ");
+        const matched = await sql.query<{ id: string; slug: string }>(
+          `select id, slug from articles where slug in (${placeholders})`,
+          slugs,
+        );
+        const fromId = input.articleId;
+        await Promise.all(
+          matched.map((row) => {
+            const n = clickCounts.get(row.slug) ?? 1;
+            return sql`
+              insert into analytics_link_clicks (from_article_id, to_article_id, date, clicks)
+              values (${fromId}, ${row.id}, ${date}, ${n})
+              on conflict (from_article_id, to_article_id, date) do update set clicks = clicks + excluded.clicks
+            `;
+          }),
+        );
       }
     }
   } catch (error) {

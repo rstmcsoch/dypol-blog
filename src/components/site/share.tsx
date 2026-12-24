@@ -28,6 +28,7 @@ export function ShareLinks({
   const [copied, setCopied] = useState(false);
   const [canNative, setCanNative] = useState(false);
   useEffect(() => setCanNative(typeof navigator !== "undefined" && typeof navigator.share === "function"), []);
+  useEffect(() => setCopied(false), [url]);
   const shown = buttons.filter((b) => b.enabled);
   if (shown.length === 0) return null;
   return (
@@ -39,7 +40,7 @@ export function ShareLinks({
           if (b.kind === "copy") {
             return (
               <li key={b.id}>
-                <button type="button" aria-label={copied ? copiedLabel : name} title={name} onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true))}>
+                <button type="button" aria-label={copied ? copiedLabel : name} title={name} onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true)).catch(() => undefined)}>
                   <ShareIcon kind="copy" />
                   <span className="share-label">{copied ? copiedLabel : name}</span>
                 </button>

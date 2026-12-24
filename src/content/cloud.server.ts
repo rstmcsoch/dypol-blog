@@ -162,8 +162,8 @@ export async function disconnectCloud(p: CloudId): Promise<void> {
     try {
       const t = await openTokens(env.CLOUD_TOKEN_KEY, { ciphertext: r.token_ciphertext, iv: r.token_iv }, p);
       const def = PROVIDERS[p];
-      if (p === "google-drive" && def.revokeUrl) await fetch(`${def.revokeUrl}?token=${encodeURIComponent(t.refresh_token ?? t.access_token)}`, { method: "POST" });
-      if (p === "dropbox" && def.revokeUrl) await fetch(def.revokeUrl, { method: "POST", headers: { authorization: `Bearer ${t.access_token}` } });
+      if (p === "google-drive" && def.revokeUrl) await fetch(`${def.revokeUrl}?token=${encodeURIComponent(t.refresh_token ?? t.access_token)}`, { method: "POST", signal: AbortSignal.timeout(8_000) });
+      if (p === "dropbox" && def.revokeUrl) await fetch(def.revokeUrl, { method: "POST", headers: { authorization: `Bearer ${t.access_token}` }, signal: AbortSignal.timeout(8_000) });
     } catch { /* best-effort revoke; local tokens are deleted regardless */ }
   }
   await upsert(p, { status: "disconnected", account_label: "", scopes: "", token_ciphertext: null, token_iv: null, expires_at: null, connected_at: null });

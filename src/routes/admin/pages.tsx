@@ -23,15 +23,17 @@ function PagesDesk() {
   const [message, setMessage] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  async function run(action: () => Promise<unknown>, success: string) {
+  async function run(action: () => Promise<unknown>, success: string): Promise<boolean> {
     setError(null);
     setMessage(null);
     try {
       await action();
       setMessage(success);
       await router.invalidate();
+      return true;
     } catch (caught) {
       setError(errorText(caught));
+      return false;
     }
   }
 
@@ -83,7 +85,7 @@ function PagesDesk() {
             void run(
               () => adminSavePageFn({ data: draft.id ? draft : { slug: draft.slug, title: draft.title, body: draft.body, status: draft.status } }),
               draft.id ? "Page saved." : "Page created.",
-            ).then(() => setDraft(emptyDraft));
+            ).then((ok) => { if (ok) setDraft(emptyDraft); });
           }}>
           <label className="field">
             <span>Title</span>

@@ -117,13 +117,21 @@ export function leadOf(live: Article[]): Article | null {
 /** t115: ranked by topic overlap (then shared tags), newest first within a score; recent stories fill the rest. */
 export function related(current: Article | null | undefined, live: Article[]): Article[] {
   if (!current) return [];
-  const others = live.filter((a) => a.id !== current.id);
-  const score = (a: Article) =>
-    a.topicIds.filter((id) => current.topicIds.includes(id)).length * 2 + a.tagIds.filter((t) => current.tagIds.includes(t)).length;
-  const same = others.filter((a) => score(a) > 0);
+  const topicSet = new Set(current.topicIds);
+  const tagSet = new Set(current.tagIds);
   const order = new Map(live.map((a, i) => [a.id, i]));
-  same.sort((a, b) => score(b) - score(a) || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-  return [...same, ...others.filter((a) => !same.includes(a))];
+  const scored: { article: Article; score: number; rank: number }[] = [];
+  const rest: Article[] = [];
+  for (const a of live) {
+    if (a.id === current.id) continue;
+    let s = 0;
+    for (const id of a.topicIds) if (topicSet.has(id)) s += 2;
+    for (const t of a.tagIds) if (tagSet.has(t)) s += 1;
+    if (s > 0) scored.push({ article: a, score: s, rank: order.get(a.id) ?? 0 });
+    else rest.push(a);
+  }
+  scored.sort((a, b) => b.score - a.score || a.rank - b.rank);
+  return [...scored.map((x) => x.article), ...rest];
 }
 
 /** t96: stories per topic row (1 large + 3 small) and the fewest worth a row. */
@@ -155,13 +163,42 @@ export function resolveBlocks(blocks: ContentBlock[], ctx: BlockContext, where: 
     for (const a of picked) used.add(a.id);
     return picked;
   };
+  const catLabel = new Map(categories.map((c) => [c.id, c.label]));
+  const tagMap = new Map(tags.map((t) => [t.id, t]));
+  const rankMap = new Map(live.map((a, i) => [a.id, i + 1]));
+  const topicCounts = new Map<string, number>();
+  const minutesCache = new Map<string, number>();
+  for (const a of live) {
+    for (const id of a.topicIds) topicCounts.set(id, (topicCounts.get(id) ?? 0) + 1);
+  }
+  const minutesOf = (a: Article) => {
+    const hit = minutesCache.get(a.id);
+    if (hit !== undefined) return hit;
+    const m = readingMinutes(a);
+    minutesCache.set(a.id, m);
+    return m;
+  };
   const mostRead = site.labels.popular;
   const windowed = (t: string) =>
     t === mostRead ? `${t}${ctx.viewsWindow === "week" ? " this week" : ctx.viewsWindow === "all" ? " (all time)" : ""}` : t;
-  const card = (a: Article) => toCard(a, live, categories);
+  const card = (article: Article): Card => ({
+    id: article.id,
+    slug: article.slug,
+    title: article.title,
+    excerpt: article.excerpt,
+    publishedAt: article.publishedAt,
+    categoryLabel: catLabel.get(article.categoryId) ?? "",
+    topicLabels: article.topicIds.map((id) => catLabel.get(id) ?? "").filter(Boolean),
+    coverMediaId: article.coverMediaId ?? null,
+    coverAlt: article.coverAlt ?? null,
+    coverImage: article.coverImage ?? null,
+    motif: article.motif,
+    minutes: minutesOf(article),
+    rank: rankMap.get(article.id) ?? 0,
+  });
   const viewsOf = (a: Article) => views[a.id] ?? 0;
   const byViews = (list: Article[]) => list.filter((a) => viewsOf(a) > 0).sort((a, b) => viewsOf(b) - viewsOf(a));
-  const countIn = (id: string) => live.filter((a) => a.topicIds.includes(id)).length;
+  const countIn = (id: string) => topicCounts.get(id) ?? 0;
   const out: ResolvedBlock[] = [];
   for (const block of blocks) {
     if (!block.enabled) continue;
@@ -193,7 +230,8 @@ export function resolveBlocks(blocks: ContentBlock[], ctx: BlockContext, where: 
         const cards = take(pool(), block.count).map(card);
         // Rail: most-read stories not shown yet; topped up with shown ones (never the lead) so it is never thin.
         const fresh = byViews(pool()).slice(0, RAIL_SIZE);
-        const topUp = byViews(live.filter((a) => a.id !== lead?.id && !fresh.includes(a))).slice(0, RAIL_SIZE - fresh.length);
+        const freshIds = new Set(fresh.map((a) => a.id));
+        const topUp = byViews(live.filter((a) => a.id !== lead?.id && !freshIds.has(a.id))).slice(0, RAIL_SIZE - fresh.length);
         const rail = [...fresh, ...topUp].sort((a, b) => viewsOf(b) - viewsOf(a));
         const showRail = rail.length >= RAIL_MIN;
         // t103: the rail is a ranking beside the river, not a story list, so it
@@ -220,7 +258,7 @@ export function resolveBlocks(blocks: ContentBlock[], ctx: BlockContext, where: 
       }
       case "quickReads": {
         const short = pool()
-          .map((a) => ({ a, m: readingMinutes(a) }))
+          .map((a) => ({ a, m: minutesOf(a) }))
           .sort((x, y) => x.m - y.m)
           .map((x) => x.a);
         out.push({ ...base, cards: short.length >= 2 ? take(short, block.count).map(card) : [] });
@@ -241,7 +279,7 @@ export function resolveBlocks(blocks: ContentBlock[], ctx: BlockContext, where: 
         break;
       case "tags": {
         // On an article: that article's tags. On the homepage: every tag.
-        const list = ctx.current ? ctx.current.tagIds.map((id) => tags.find((t) => t.id === id)).filter((t): t is Tag => Boolean(t)) : tags.slice(0, block.count);
+        const list = ctx.current ? ctx.current.tagIds.map((id) => tagMap.get(id)).filter((t): t is Tag => Boolean(t)) : tags.slice(0, block.count);
         out.push({ ...base, tags: list });
         break;
       }

@@ -195,7 +195,7 @@ export function providerOfUrl(url: string): CloudId | "link" {
   try {
     const h = new URL(url).hostname;
     if (h === "drive.google.com" || h === "docs.google.com") return "google-drive";
-    if (h === "1drv.ms" || h.endsWith("onedrive.live.com") || h.endsWith(".sharepoint.com")) return "onedrive";
+    if (h === "1drv.ms" || h === "onedrive.live.com" || h.endsWith(".onedrive.live.com") || h.endsWith(".sharepoint.com")) return "onedrive";
     if (h === "www.dropbox.com" || h === "dropbox.com" || h === "dl.dropboxusercontent.com") return "dropbox";
     if (h === "drive.proton.me") return "proton-drive";
   } catch { /* not a url */ }
@@ -255,11 +255,32 @@ export type CloudApi = {
 
 async function capped(res: Response, maxBytes: number): Promise<Uint8Array> {
   const declared = Number(res.headers.get("content-length") ?? 0);
-  if (declared > maxBytes) throw new CloudApiError(`The file is larger than ${Math.round(maxBytes / 1e6)} MB.`, 413);
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.byteLength > maxBytes) throw new CloudApiError(`The file is larger than ${Math.round(maxBytes / 1e6)} MB.`, 413);
+  if (declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new CloudApiError(`The file is larger than ${Math.round(maxBytes / 1e6)} MB.`, 413);
+  }
+  if (!res.body) return new Uint8Array();
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new CloudApiError(`The file is larger than ${Math.round(maxBytes / 1e6)} MB.`, 413);
+    }
+    parts.push(value);
+  }
+  const buf = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) { buf.set(part, offset); offset += part.byteLength; }
   return buf;
 }
+
+const dropboxArgHeader = (obj: unknown) =>
+  JSON.stringify(obj).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export function cloudApi(p: OAuthCloud, token: string, fetcher: FetchFn = fetch): CloudApi {
   const auth = { authorization: `Bearer ${token}` };
@@ -288,7 +309,7 @@ export function cloudApi(p: OAuthCloud, token: string, fetcher: FetchFn = fetch)
       shareLink: async (id) => {
         const res = await fetcher(`${base}/files/${encodeURIComponent(id)}/permissions`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ role: "reader", type: "anyone" }) });
         if (!res.ok) throw new CloudApiError(res.status === 403 || res.status === 404 ? "Google only lets this blog share files it created (drive.file). Share the file in Drive yourself, then attach its link." : `Google Drive sharing failed (HTTP ${res.status}).`, res.status);
-        return fromGoogle(await get(`/files/${encodeURIComponent(id)}?fields=${GOOGLE_FIELDS}`)).webUrl ?? `https://drive.google.com/file/d/${id}/view`;
+        return fromGoogle(await get(`/files/${encodeURIComponent(id)}?fields=${GOOGLE_FIELDS}`)).webUrl ?? `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
       },
       upload: async (folderId, name, mime, bytes) => {
         const boundary = `dypol${randomToken(8)}`;
@@ -320,6 +341,7 @@ export function cloudApi(p: OAuthCloud, token: string, fetcher: FetchFn = fetch)
         // Graph answers 302 to a pre-authenticated URL: follow it WITHOUT the bearer token.
         const first = await fetcher(`${base}/items/${encodeURIComponent(id)}/content`, { headers: auth, redirect: "manual" });
         const loc = first.headers.get("location");
+        if (loc) await first.body?.cancel().catch(() => undefined);
         const res = loc ? await fetcher(loc, { redirect: "follow" }) : first;
         if (!res.ok) throw new CloudApiError(`OneDrive download failed (HTTP ${res.status}).`);
         return { bytes: await capped(res, maxBytes), name: meta.name, mime: meta.mime ?? "application/octet-stream" };
@@ -346,7 +368,7 @@ export function cloudApi(p: OAuthCloud, token: string, fetcher: FetchFn = fetch)
     search: async (query) => ((await rpc("/files/search_v2", { query, options: { max_results: 25 } })).matches as Array<{ metadata?: { metadata?: Record<string, unknown> } }> ?? []).map((m) => m.metadata?.metadata).filter((m): m is Record<string, unknown> => Boolean(m)).map(fromDropbox),
     metadata: async (id) => fromDropbox(await rpc("/files/get_metadata", { path: ref(id) })),
     download: async (id, maxBytes) => {
-      const res = await fetcher("https://content.dropboxapi.com/2/files/download", { method: "POST", headers: { ...auth, "Dropbox-API-Arg": JSON.stringify({ path: ref(id) }).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) } });
+      const res = await fetcher("https://content.dropboxapi.com/2/files/download", { method: "POST", headers: { ...auth, "Dropbox-API-Arg": dropboxArgHeader({ path: ref(id) }) } });
       if (!res.ok) throw new CloudApiError(`Dropbox download failed (HTTP ${res.status}).`);
       const meta = JSON.parse(res.headers.get("dropbox-api-result") ?? "{}") as { name?: string };
       return { bytes: await capped(res, maxBytes), name: meta.name ?? "file", mime: res.headers.get("content-type") ?? "application/octet-stream" };
@@ -361,7 +383,7 @@ export function cloudApi(p: OAuthCloud, token: string, fetcher: FetchFn = fetch)
     },
     upload: async (folderId, name, _mime, bytes) => {
       const path = `${folderId ? ref(folderId).replace(/\/$/, "") : ""}/${name}`;
-      const res = await fetcher("https://content.dropboxapi.com/2/files/upload", { method: "POST", headers: { ...auth, "content-type": "application/octet-stream", "Dropbox-API-Arg": JSON.stringify({ path, mode: "add", autorename: true }) }, body: bytes as unknown as BodyInit });
+      const res = await fetcher("https://content.dropboxapi.com/2/files/upload", { method: "POST", headers: { ...auth, "content-type": "application/octet-stream", "Dropbox-API-Arg": dropboxArgHeader({ path, mode: "add", autorename: true }) }, body: bytes as unknown as BodyInit });
       return fromDropbox(await jsonOrThrow(res, "Dropbox upload"));
     },
   };

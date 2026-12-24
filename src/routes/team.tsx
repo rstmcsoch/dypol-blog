@@ -3,7 +3,7 @@ import { PagePending } from "@/components/site/states";
 import { TeamPage } from "@/components/site/team-page";
 import { AdPage } from "@/components/site/ads";
 import { getTeam } from "@/content/public-api";
-import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, breadcrumbJsonLd, jsonLdScript, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
 
 const TEAM_PAGE = { type: "about" as const };
 
@@ -34,7 +34,7 @@ export const Route = createFileRoute("/team")({
       scripts: [
         {
           type: "application/ld+json",
-          children: JSON.stringify(
+          children: jsonLdScript(
             breadcrumbJsonLd({
               origin,
               items: [

@@ -6,7 +6,7 @@ import { AdPage, useSponsoredArticle } from "@/components/site/ads";
 import { ArticlePagePending, NotFoundState } from "@/components/site/states";
 import { useSite } from "@/components/site/use-site";
 import { getArticle } from "@/content/public-api";
-import { defaultOgPath, absoluteUrl, articleJsonLd, breadcrumbJsonLd, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, articleJsonLd, breadcrumbJsonLd, jsonLdScript, metaDescription, sitePageTitle, socialMeta } from "@/lib/seo";
 
 export const Route = createFileRoute("/articles/$slug")({
   loader: async ({ params }) => {
@@ -62,8 +62,8 @@ export const Route = createFileRoute("/articles/$slug")({
         // t147: React 19 hoists the hero <img> preload itself (fetchPriority=high).
       ],
       scripts: [
-        { type: "application/ld+json", children: JSON.stringify(newsLd) },
-        { type: "application/ld+json", children: JSON.stringify(crumbs) },
+        { type: "application/ld+json", children: jsonLdScript(newsLd) },
+        { type: "application/ld+json", children: jsonLdScript(crumbs) },
       ],
     };
   },

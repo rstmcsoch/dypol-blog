@@ -210,16 +210,24 @@ export async function sweepDueScheduled(sql: Sql): Promise<number> {
   if (nowMs - lastScheduleSweep < 30_000) return 0;
   lastScheduleSweep = nowMs;
   try {
+    const { writesAllowed } = await import("@/lib/write-guard.server");
+    if (!(await writesAllowed())) return 0;
     const due = await sql<{ id: string; published_at: string | null }>`select id, published_at from articles where status = 'draft' and scheduled_at is not null and scheduled_at <= ${new Date(nowMs).toISOString()} limit 20`;
     // t173: a scheduled special only goes live when its body pointer exists (pre-0027 dbs: query fails, nothing filtered).
     const unready = new Set<string>();
     if (due.length) {
-      const rows = await sql<{ id: string }>`select a.id from articles a left join special_article_state s on s.article_id = a.id where a.article_type = 'special' and s.article_id is null`.catch(() => [] as { id: string }[]);
+      const dueIds = due.map((r) => r.id);
+      const placeholders = dueIds.map((_, i) => `$${i + 1}`).join(", ");
+      const rows = await sql.query<{ id: string }>(
+        `select a.id from articles a left join special_article_state s on s.article_id = a.id where a.id in (${placeholders}) and a.article_type = 'special' and s.article_id is null`,
+        dueIds,
+      ).catch(() => [] as { id: string }[]);
       for (const r of rows) unready.add(r.id);
     }
+    const nowIso = new Date(nowMs).toISOString();
     for (const row of due) {
       if (unready.has(row.id)) continue;
-      const flipped = await sql<{ id: string }>`update articles set status = 'published', published_at = scheduled_at, scheduled_at = null, updated_at = ${new Date(nowMs).toISOString()} where id = ${row.id} and status = 'draft' returning id`;
+      const flipped = await sql<{ id: string }>`update articles set status = 'published', published_at = scheduled_at, scheduled_at = null, updated_at = ${nowIso} where id = ${row.id} and status = 'draft' returning id`;
       // t169: a scheduled AI draft takes its author turn when it goes live.
       if (flipped[0] && !row.published_at) await assignRotatingAuthor(row.id);
     }
@@ -440,13 +448,18 @@ function categoryOf(categories: Category[], idOrSlug: string): Category | undefi
 }
 
 export function metaFor(articles: Article[], publishedOrder: Article[], categories: Category[]): Record<string, ArticleMeta> {
+  const rankMap = new Map(publishedOrder.map((item, i) => [item.id, i + 1]));
+  const catMap = new Map<string, string>();
+  for (const c of categories) {
+    catMap.set(c.id, c.label);
+    catMap.set(c.slug, c.label);
+  }
   const meta: Record<string, ArticleMeta> = {};
   for (const article of articles) {
-    const rank = publishedOrder.findIndex((item) => item.id === article.id);
     meta[article.id] = {
-      rank: rank === -1 ? 0 : rank + 1,
-      categoryLabel: categoryOf(categories, article.categoryId)?.label ?? "",
-      topicLabels: article.topicIds.map((id) => categoryOf(categories, id)?.label ?? "").filter(Boolean),
+      rank: rankMap.get(article.id) ?? 0,
+      categoryLabel: catMap.get(article.categoryId) ?? "",
+      topicLabels: article.topicIds.map((id) => catMap.get(id) ?? "").filter(Boolean),
       minutes: readingMinutes(article),
     };
   }
@@ -1622,9 +1635,9 @@ export async function saveCategory(raw: unknown): Promise<{ id: string }> {
 export async function deleteCategory(id: string): Promise<void> {
   await ensureContent();
   const sql = await getSql();
-  const used = await sql<{ n: number }>`select count(*)::int as n from articles where category_id = ${id}`;
-  const linked = await sql<{ n: number }>`select count(*)::int as n from article_topics where category_id = ${id}`.catch(() => [{ n: 0 }]);
-  if (Number(used[0]?.n ?? 0) > 0 || Number(linked[0]?.n ?? 0) > 0) throw new ContentError("Move the articles in this topic to another topic before deleting it.");
+  const used = await sql`select 1 as ok from articles where category_id = ${id} limit 1`;
+  const linked = await sql`select 1 as ok from article_topics where category_id = ${id} limit 1`.catch(() => []);
+  if (used.length > 0 || linked.length > 0) throw new ContentError("Move the articles in this topic to another topic before deleting it.");
   const result = await sql`delete from categories where id = ${id} returning id`;
   if (result.length === 0) throw new ContentError("That topic is gone.", 404);
 }
@@ -1648,8 +1661,8 @@ export async function saveTag(raw: unknown): Promise<{ id: string }> {
 export async function deleteTag(id: string): Promise<void> {
   await ensureContent();
   const sql = await getSql();
-  const used = await sql<{ n: number }>`select count(*)::int as n from article_tags where tag_id = ${id}`;
-  if (Number(used[0]?.n ?? 0) > 0) throw new ContentError("Remove this tag from its articles before deleting it.");
+  const used = await sql`select 1 as ok from article_tags where tag_id = ${id} limit 1`;
+  if (used.length > 0) throw new ContentError("Remove this tag from its articles before deleting it.");
   const result = await sql`delete from tags where id = ${id} returning id`;
   if (result.length === 0) throw new ContentError("That tag is gone.", 404);
 }
@@ -1686,7 +1699,8 @@ export async function saveSettings(raw: unknown): Promise<void> {
     }
   }
   const sql = await getSql();
-  const known = new Set(published(await loadArticles(sql)).map((article) => article.slug));
+  const rows = await sql<{ slug: string }>`select slug from articles where status = 'published' and published_at is not null`;
+  const known = new Set(rows.map((row) => row.slug));
   // Trending may point at published slugs only. Drop unknown ones rather than storing dead links.
   next.trending.slugs = next.trending.slugs.filter((slug) => known.has(slug));
   await sql`update site_settings set data = ${JSON.stringify(next)}::jsonb where id = 'site'`;
@@ -1900,8 +1914,8 @@ export async function backfillMediaOnDemand(id: string): Promise<boolean> {
 export async function deleteMedia(id: string): Promise<void> {
   await ensureContent();
   const sql = await getSql();
-  const used = await sql<{ n: number }>`select count(*)::int as n from articles where cover_media_id = ${id}`;
-  if (Number(used[0]?.n ?? 0) > 0) throw new ContentError("This image is a cover. Remove it from that article first.");
+  const used = await sql`select 1 as ok from articles where cover_media_id = ${id} limit 1`;
+  if (used.length > 0) throw new ContentError("This image is a cover. Remove it from that article first.");
   const settings = await sql<{ data: SiteConfig | string }>`select data from site_settings where id = 'site'`;
   const config = normalizeSite(typeof settings[0]?.data === "string" ? JSON.parse(settings[0].data) : settings[0]?.data);
   if (config.logoMediaId === id || config.faviconMediaId === id) {
@@ -1938,9 +1952,12 @@ export function ftsQuery(raw: string): string | null {
 }
 
 async function ensureSearchIndex(sql: Sql, live: Article[], categories: Category[]): Promise<void> {
-  const signature = `${live.length}:${live.reduce((m, a) => (a.updatedAt > m ? a.updatedAt : m), "")}:${live.map((a) => a.id.slice(0, 4) + (a.specialVersion ? `v${a.specialVersion}` : "")).join("")}`;
+  const catSig = categories.map((c) => `${c.id}:${c.label}`).join("|");
+  const signature = `${live.length}:${live.reduce((m, a) => (a.updatedAt > m ? a.updatedAt : m), "")}:${live.map((a) => a.id.slice(0, 4) + (a.specialVersion ? `v${a.specialVersion}` : "")).join("")}:${catSig}`;
   const meta = await sql<{ signature: string }>`select signature from search_meta where id = 'articles'`;
   if (meta[0]?.signature === signature) return;
+  const { writesAllowed } = await import("@/lib/write-guard.server");
+  if (!(await writesAllowed())) return;
   const label = new Map(categories.map((c) => [c.id, c.label]));
   // t173: special bodies are indexed from their stored plain text (R2 body is not re-read here).
   const specialText = new Map<string, string>();

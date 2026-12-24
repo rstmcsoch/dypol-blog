@@ -22,7 +22,9 @@ async function log(request: Request): Promise<Response> {
   const ua = request.headers.get("user-agent") ?? "";
   if (/bot|crawl|spider|slurp|facebookexternalhit|preview/i.test(ua)) return none;
   try {
-    const body = (await request.json().catch(() => null)) as { path?: unknown; referrer?: unknown } | null;
+    const raw = await request.text().catch(() => "");
+    if (raw.length > 4096) return none;
+    const body = JSON.parse(raw) as { path?: unknown; referrer?: unknown } | null;
     if (!body || typeof body.path !== "string") return none;
     const { writesAllowed } = await import("@/lib/write-guard.server");
     if (!(await writesAllowed())) return none;

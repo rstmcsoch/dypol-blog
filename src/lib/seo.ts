@@ -213,13 +213,20 @@ export function newsSitemapXml(input: { origin: string; publicationName: string;
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">\n${rows}\n</urlset>\n`;
 }
 
+/** Serialize JSON-LD safely for inline <script type="application/ld+json">. */
+export function jsonLdScript(data: unknown): string {
+  return JSON.stringify(data).replace(/</g, "\\u003c");
+}
+
 /** RSS 2.0 feed of the latest published articles. */
 export function rssXml(input: { origin: string; siteTitle: string; description: string; articles: SeoArticle[]; publisher?: string }): string {
   const home = absoluteUrl(input.origin, "/");
+  const fallbackCreator = input.publisher?.trim() || "DYPOL LABS";
   const items = input.articles
     .map((a) => {
       const url = absoluteUrl(input.origin, a.path ?? `/articles/${a.slug}`);
-      const pubDate = a.publishedAt ? new Date(a.publishedAt).toUTCString() : new Date(a.updatedAt).toUTCString();
+      const safeDate = isoOrNull(a.publishedAt) ?? isoOrNull(a.updatedAt);
+      const pubDate = safeDate ? new Date(safeDate).toUTCString() : new Date(0).toUTCString();
       const cats = a.topics.map((t) => `      <category>${xmlEscape(t)}</category>`).join("\n");
       const cover = a.coverMediaId ? `      <media:content url="${xmlEscape(absoluteUrl(input.origin, `/media/${a.coverMediaId}`))}" medium="image" />` : "";
       const full = a.bodyText?.trim() ? `      <content:encoded>${xmlEscape(a.bodyText.trim())}</content:encoded>` : "";
@@ -230,7 +237,7 @@ export function rssXml(input: { origin: string; siteTitle: string; description: 
         `      <guid isPermaLink="true">${xmlEscape(url)}</guid>`,
         `      <pubDate>${pubDate}</pubDate>`,
         `      <description>${xmlEscape(a.excerpt)}</description>`,
-        `      <dc:creator>${xmlEscape(a.authorName?.trim() || "DYPOL LABS")}</dc:creator>`,
+        `      <dc:creator>${xmlEscape(a.authorName?.trim() || fallbackCreator)}</dc:creator>`,
         ...(cats ? [cats] : []),
         ...(cover ? [cover] : []),
         ...(full ? [full] : []),

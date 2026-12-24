@@ -433,20 +433,25 @@ async function topicLabelsOf(articleIds: string[]): Promise<Map<string, string[]
     const { categories } = await taxonomy();
     const labelOf = new Map(categories.map((c) => [c.id, c.label]));
     const sql = await getSql();
+    const chunks: string[][] = [];
     for (let start = 0; start < articleIds.length; start += 50) {
-      const chunk = articleIds.slice(start, start + 50);
-      const placeholders = chunk.map((_, i) => `$${i + 1}`).join(", ");
-      const links = await sql.query<{ article_id: string; category_id: string; r: number }>(
-        `select article_id, category_id, rowid as r from article_topics where article_id in (${placeholders})`,
-        chunk,
-      );
-      links.sort((a, b) => Number(a.r) - Number(b.r));
-      for (const link of links) {
-        const list = out.get(link.article_id) ?? [];
-        const label = labelOf.get(link.category_id);
-        if (label && !list.includes(label)) list.push(label);
-        out.set(link.article_id, list);
-      }
+      chunks.push(articleIds.slice(start, start + 50));
+    }
+    const results = await Promise.all(
+      chunks.map((chunk) => {
+        const placeholders = chunk.map((_, i) => `$${i + 1}`).join(", ");
+        return sql.query<{ article_id: string; category_id: string; r: number }>(
+          `select article_id, category_id, rowid as r from article_topics where article_id in (${placeholders})`,
+          chunk,
+        );
+      }),
+    );
+    const links = results.flat().sort((a, b) => Number(a.r) - Number(b.r));
+    for (const link of links) {
+      const list = out.get(link.article_id) ?? [];
+      const label = labelOf.get(link.category_id);
+      if (label && !list.includes(label)) list.push(label);
+      out.set(link.article_id, list);
     }
   } catch {
     /* pre-migration database: lists just omit extra topics */
@@ -871,12 +876,20 @@ export function buildTools(ctx: Ctx): ToolDefinition[] {
           return { ok: false, error: blocked };
         }
         let submission = null;
+        let isSpecialArticle = false;
         if (input.article_id) {
           submission = await store.findSubmission({ articleId: input.article_id });
           if (!submission) return { ok: false, error: "Images can only be attached to drafts created by automation." };
-          if ((submission.profileId ?? "default") !== profileId && profileId !== "default" && !settings.aiMayEditAllDrafts) {
+          if ((submission.profileId ?? "default") !== profileId && !isMaster && !settings.aiMayEditAllDrafts) {
             return { ok: false, error: "That draft was created by a different automation profile; only that profile (or the owner) can change its cover. Use set_article_cover on your own drafts." };
           }
+          const sql = await getSql();
+          const meta = await sql<{ status: string; article_type: string | null }>`select status, article_type from articles where id = ${input.article_id}`;
+          if (!meta[0]) return { ok: false, error: "That article no longer exists." };
+          if (meta[0].status !== "draft") {
+            return { ok: false, error: "That article is no longer a draft (the owner may have published it). Attach a cover in the admin panel." };
+          }
+          isSpecialArticle = meta[0].article_type === "special";
         }
         let image: { bytes: Uint8Array; mime: string };
         try {
@@ -909,7 +922,7 @@ export function buildTools(ctx: Ctx): ToolDefinition[] {
           const check = await sql<{ cover_media_id: string | null }>`select cover_media_id from articles where id = ${input.article_id}`;
           attached = check[0]?.cover_media_id === mediaId;
           if (attached) await store.setSubmissionFlags(input.article_id, submission.flags.filter((f) => f !== "needs_featured_image"));
-          if (attached && input.credit) {
+          if (attached && input.credit && !isSpecialArticle) {
             const rows = await sql<{ blocks: string }>`select blocks from articles where id = ${input.article_id}`;
             const blocks = JSON.parse(rows[0]?.blocks ?? "[]") as { type: string; text?: string }[];
             const line = `Cover image: ${input.credit}${input.source_page ? ` (${input.source_page})` : ""}`;
@@ -1208,7 +1221,7 @@ export function buildTools(ctx: Ctx): ToolDefinition[] {
           const { article } = await repo.getArticleForAi(input.article_id, actor, "delete");
           if (input.slug !== article.slug) {
             await store.recordRun({ profileId, tool: "delete_article_draft", outcome: "refused", reason: "slug echo mismatch", articleId: input.article_id, auth });
-            return { ok: false, error: `Confirmation slug does not match. The article's current slug is “${article.slug}”. Nothing was deleted.` };
+            return { ok: false, error: "Confirmation slug does not match the article's current slug. Nothing was deleted." };
           }
           const result = await repo.deleteArticleForAi(input.article_id, actor, { deleteCoverIfUnused: input.delete_cover_if_unused ?? false });
           await store.recordRun({ profileId, tool: "delete_article_draft", outcome: "deleted", articleId: input.article_id, auth, details: { slug: result.slug, coverDeleted: result.coverDeleted } });
@@ -1229,6 +1242,8 @@ export function buildTools(ctx: Ctx): ToolDefinition[] {
       run: async (args) => {
         const parsed = runSchema.safeParse(args ?? {});
         if (!parsed.success) return invalid(parsed.error);
+        const { writesAllowed } = await import("@/lib/write-guard.server");
+        if (!(await writesAllowed())) return { ok: false, error: "This deployment is read-only." };
         const store = await import("@/content/automation.server");
         const id = await store.recordRun({ profileId,
           tool: "record_run_result",

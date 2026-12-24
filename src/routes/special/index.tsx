@@ -4,7 +4,7 @@ import { NotFoundState, PagePending } from "@/components/site/states";
 import { Pager, parsePage } from "@/components/site/pager";
 import { SpecialCards } from "@/components/site/special-view";
 import { getSpecialArchive } from "@/content/public-api";
-import { defaultOgPath, absoluteUrl, itemListJsonLd, sitePageTitle, socialMeta } from "@/lib/seo";
+import { defaultOgPath, absoluteUrl, itemListJsonLd, jsonLdScript, sitePageTitle, socialMeta } from "@/lib/seo";
 
 const ARCHIVE_PAGE = { type: "index" as const };
 
@@ -36,7 +36,7 @@ export const Route = createFileRoute("/special/")({
       ],
       links: [{ rel: "canonical", href: absoluteUrl(origin, path) }],
       scripts: [
-        { type: "application/ld+json", children: JSON.stringify(itemListJsonLd({ origin, items: loaderData.articles.map((a) => ({ name: a.title, path: `/special/${a.slug}` })) })) },
+        { type: "application/ld+json", children: jsonLdScript(itemListJsonLd({ origin, items: loaderData.articles.map((a) => ({ name: a.title, path: `/special/${a.slug}` })) })) },
       ],
     };
   },

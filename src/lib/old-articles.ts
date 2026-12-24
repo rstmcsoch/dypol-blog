@@ -28,13 +28,23 @@ export function parseOldArticleQuery(input: unknown): OldArticleQuery {
   return { preset: v.preset as AgePreset, customDays, scope: v.scope as OldArticleScope };
 }
 
+function subtractMonthsUtc(now: Date, months: number): Date {
+  const day = now.getUTCDate();
+  const target = new Date(now);
+  target.setUTCDate(1);
+  target.setUTCMonth(target.getUTCMonth() - months);
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  target.setUTCDate(Math.min(day, lastDay));
+  return target;
+}
+
 /** The moment before which articles count as "old". Calendar months for month presets. */
 export function cutoffFor(query: OldArticleQuery, now: Date): Date {
+  if (query.preset === "month") return subtractMonthsUtc(now, 1);
+  if (query.preset === "3months") return subtractMonthsUtc(now, 3);
   const cutoff = new Date(now);
-  if (query.preset === "week") cutoff.setDate(cutoff.getDate() - 7);
-  else if (query.preset === "month") cutoff.setMonth(cutoff.getMonth() - 1);
-  else if (query.preset === "3months") cutoff.setMonth(cutoff.getMonth() - 3);
-  else cutoff.setDate(cutoff.getDate() - (query.customDays ?? 30));
+  if (query.preset === "week") cutoff.setUTCDate(cutoff.getUTCDate() - 7);
+  else cutoff.setUTCDate(cutoff.getUTCDate() - (query.customDays ?? 30));
   return cutoff;
 }
 

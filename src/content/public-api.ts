@@ -67,35 +67,37 @@ export const getShell = createServerFn({ method: "GET" }).handler(async () => {
 
 export const getHome = createServerFn({ method: "GET" }).handler(async () => {
   const { readHome } = await import("./repository.server");
-  return { ...(await readHome()), origin: await requestOrigin() };
+  const [home, origin] = await Promise.all([readHome(), requestOrigin()]);
+  return { ...home, origin };
 });
 
 export const getIndex = createServerFn({ method: "GET" })
   .validator((input: { page?: number } | undefined) => ({ page: input?.page ?? 1 }))
   .handler(async ({ data }) => {
     const { readIndex } = await import("./repository.server");
-    const result = await readIndex(data.page);
-    return result ? { ...result, origin: await requestOrigin() } : null;
+    const [result, origin] = await Promise.all([readIndex(data.page), requestOrigin()]);
+    return result ? { ...result, origin } : null;
   });
 
 export const getTopics = createServerFn({ method: "GET" }).handler(async () => {
   const { readTopics } = await import("./repository.server");
-  return { ...(await readTopics()), origin: await requestOrigin() };
+  const [topics, origin] = await Promise.all([readTopics(), requestOrigin()]);
+  return { ...topics, origin };
 });
 
 export const getTopic = createServerFn({ method: "GET" })
   .validator((input: { slug: string; page?: number }) => input)
   .handler(async ({ data }) => {
     const { readTopic } = await import("./repository.server");
-    const result = await readTopic(data.slug, data.page ?? 1);
-    return result ? { ...result, origin: await requestOrigin() } : result;
+    const [result, origin] = await Promise.all([readTopic(data.slug, data.page ?? 1), requestOrigin()]);
+    return result ? { ...result, origin } : result;
   });
 
 export const getArticle = createServerFn({ method: "GET" })
   .validator((input: { slug: string }) => input)
   .handler(async ({ data }) => {
     const { readArticle, resolveRedirect } = await import("./repository.server");
-    const result = await readArticle(data.slug);
+    const [result, origin] = await Promise.all([readArticle(data.slug), requestOrigin()]);
     if (!result) {
       // t173: a special article's slug answers /articles/:slug with a 301 to /special/:slug.
       const { isPublishedSpecialSlug } = await import("./repository.server");
@@ -104,7 +106,7 @@ export const getArticle = createServerFn({ method: "GET" })
       const to = await resolveRedirect(data.slug);
       return to ? { redirectTo: to } : null;
     }
-    return { ...result, origin: await requestOrigin() };
+    return { ...result, origin };
   });
 
 /** t173: /special/:slug — a published special article with its R2 body. */
@@ -112,14 +114,14 @@ export const getSpecialArticle = createServerFn({ method: "GET" })
   .validator((input: { slug: string }) => ({ slug: String(input?.slug ?? "").slice(0, 120) }))
   .handler(async ({ data }) => {
     const { readSpecialArticle } = await import("./special.server");
-    const result = await readSpecialArticle(data.slug);
+    const [result, origin] = await Promise.all([readSpecialArticle(data.slug), requestOrigin()]);
     if (!result) {
       const { resolveRedirect, isPublishedSpecialSlug } = await import("./repository.server");
       const to = await resolveRedirect(data.slug);
       if (to && (await isPublishedSpecialSlug(to))) return { redirectTo: to };
       return null;
     }
-    return { ...result, origin: await requestOrigin() };
+    return { ...result, origin };
   });
 
 /** t173: /special/ archive (12 per page, optional ?topic=). */
@@ -127,8 +129,8 @@ export const getSpecialArchive = createServerFn({ method: "GET" })
   .validator((input: { page?: number; topic?: string }) => ({ page: Number(input?.page ?? 1) || 1, topic: typeof input?.topic === "string" ? input.topic.slice(0, 80) : undefined }))
   .handler(async ({ data }) => {
     const { readSpecialArchive } = await import("./repository.server");
-    const result = await readSpecialArchive(data.page, data.topic);
-    return result ? { ...result, origin: await requestOrigin() } : null;
+    const [result, origin] = await Promise.all([readSpecialArchive(data.page, data.topic), requestOrigin()]);
+    return result ? { ...result, origin } : null;
   });
 
 /** t115: /search?q= — ranked FTS5 results with highlighted snippets (light payload). */
@@ -182,26 +184,28 @@ export const getSitemapEntries = createServerFn({ method: "GET" }).handler(async
 export const getPage = createServerFn({ method: "GET" })
   .validator((input: { slug: string }) => input)
   .handler(async ({ data }) => {
-    const { readPage, readShell } = await import("./repository.server");
-    const { standardPage } = await import("./pages-seed");
-    const { pageExcerpt } = await import("@/lib/pages");
-    const row = await readPage(data.slug);
+    const [{ readPage, readShell }, { standardPage }, { pageExcerpt }] = await Promise.all([
+      import("./repository.server"),
+      import("./pages-seed"),
+      import("@/lib/pages"),
+    ]);
+    const [row, shell, origin] = await Promise.all([readPage(data.slug), readShell(), requestOrigin()]);
     if (!row) return null;
     const seed = standardPage(row.slug);
     return {
-      site: (await readShell()).site,
+      site: shell.site,
       slug: row.slug,
       title: row.title,
       body: row.body,
       updatedAt: row.updated_at,
       description: seed?.description ?? pageExcerpt(row.body, row.title),
-      origin: await requestOrigin(),
+      origin,
     };
   });
 
 /** Team page shell: origin + site + editorial team for SEO/meta. */
 export const getTeam = createServerFn({ method: "GET" }).handler(async () => {
   const [{ readShell }, { readTeamSettings }] = await Promise.all([import("./repository.server"), import("./team.server")]);
-  const [shell, team] = await Promise.all([readShell(), readTeamSettings()]);
-  return { site: shell.site, origin: await requestOrigin(), team };
+  const [shell, team, origin] = await Promise.all([readShell(), readTeamSettings(), requestOrigin()]);
+  return { site: shell.site, origin, team };
 });

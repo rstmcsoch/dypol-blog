@@ -10,6 +10,9 @@ export const Route = createFileRoute("/media/$id")({
   server: {
     handlers: {
       GET: async ({ params, request }) => {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.id)) {
+          return new Response("Not found", { status: 404, headers: { "cache-control": "public, max-age=300" } });
+        }
         const { MediaBindingError, serveMedia } = await import("@/content/media-store.server");
         try {
           // /media/<id> serves the hero variant; ?variant=thumb the
@@ -22,9 +25,12 @@ export const Route = createFileRoute("/media/$id")({
           const ifNoneMatch = request.headers.get("if-none-match");
           let file = await serveMedia(params.id, variant, { requestedVersion: requested, ifNoneMatch });
           if (file?.legacy) {
-            // t147: optimize a legacy original once, then serve the new variant.
-            const { backfillMediaOnDemand } = await import("@/content/repository.server");
-            if (await backfillMediaOnDemand(params.id)) file = await serveMedia(params.id, variant, { requestedVersion: requested, ifNoneMatch, fresh: true });
+            const { writesAllowed } = await import("@/lib/write-guard.server");
+            if (await writesAllowed()) {
+              // t147: optimize a legacy original once, then serve the new variant.
+              const { backfillMediaOnDemand } = await import("@/content/repository.server");
+              if (await backfillMediaOnDemand(params.id)) file = await serveMedia(params.id, variant, { requestedVersion: requested, ifNoneMatch, fresh: true });
+            }
           }
           if (!file) return new Response("Not found", { status: 404 });
           const cacheControl = requested ? (requested === file.version ? IMMUTABLE : MISMATCH) : UNVERSIONED;

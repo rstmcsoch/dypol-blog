@@ -38,8 +38,6 @@ type BeaconState = {
   flushed: boolean; // true once the final pagehide flush has been sent
 };
 
-let flushTimer: ReturnType<typeof setInterval> | null = null;
-
 /** Cookie helpers (no dependencies). */
 function getCookie(name: string): string | null {
   if (typeof document === "undefined") return null;
@@ -52,7 +50,8 @@ function getCookie(name: string): string | null {
 function setSessionCookie(value: string): void {
   if (typeof document === "undefined") return;
   const expires = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toUTCString();
-  document.cookie = `${SESSION_COOKIE}=${value}; path=/; expires=${expires}; same-site=lax`;
+  const secure = typeof window !== "undefined" && window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${SESSION_COOKIE}=${value}; path=/; expires=${expires}; SameSite=Lax${secure}`;
 }
 
 function randomId(): string {
@@ -112,7 +111,8 @@ function maxScrollDepth(): number {
 async function sendBeacon(payload: unknown): Promise<void> {
   const body = JSON.stringify(payload);
   if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-    const ok = navigator.sendBeacon(ENDPOINT, body);
+    const blob = typeof Blob === "function" ? new Blob([body], { type: "application/json" }) : body;
+    const ok = navigator.sendBeacon(ENDPOINT, blob);
     if (ok) return;
   }
   if (typeof fetch === "function") {
@@ -166,11 +166,6 @@ function tick(state: BeaconState): void {
   }
 }
 
-function scheduleFlush(state: BeaconState): void {
-  if (flushTimer) clearInterval(flushTimer);
-  flushTimer = setInterval(() => flush(state, false), FLUSH_INTERVAL_MS);
-}
-
 /**
  * Initialise the beacon for an article page. Call once after mount, only
  * on article routes. Safe to call in SSR (it does nothing until a flush).
@@ -207,7 +202,9 @@ export function initArticleAnalytics(input: {
     flushed: false,
   };
 
-  const onScroll = () => {
+  let scrollRaf = 0;
+  const measureScroll = () => {
+    scrollRaf = 0;
     const depth = maxScrollDepth();
     if (depth > s.maxScroll) s.maxScroll = depth;
     for (const m of [25, 50, 75, 90, 100]) {
@@ -216,6 +213,10 @@ export function initArticleAnalytics(input: {
         if (m >= SCROLL_COMPLETION) s.completed = true;
       }
     }
+  };
+  const onScroll = () => {
+    if (scrollRaf) return;
+    scrollRaf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(measureScroll) : (measureScroll(), 0);
   };
 
   const onVisibilityChange = () => {
@@ -236,7 +237,7 @@ export function initArticleAnalytics(input: {
     const anchor = (event.target as Element | null)?.closest("a[href]");
     if (!anchor || !(anchor instanceof HTMLAnchorElement)) return;
     const href = anchor.getAttribute("href") || "";
-    if (!href.startsWith("/articles/")) return;
+    if (!href.startsWith("/articles/") && !href.startsWith("/special/")) return;
     try {
       const to = new URL(href, window.location.origin).pathname;
       if (to === s.path) return;
@@ -249,21 +250,24 @@ export function initArticleAnalytics(input: {
   document.addEventListener("scroll", onScroll, { passive: true });
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("pagehide", onPageHide);
-  window.addEventListener("beforeunload", onPageHide, { once: true });
   document.addEventListener("click", onLinkClick);
-  scheduleFlush(s);
+  const flushTimer = setInterval(() => {
+    tick(s);
+    flush(s, false);
+  }, FLUSH_INTERVAL_MS);
   // `pagehide` covers unload on modern browsers; `beforeunload` is intentionally
   // omitted so readers keep back-forward cache eligibility.
 
   return {
     teardown: () => {
+      if (scrollRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(scrollRaf);
       tick(s);
       flush(s, true);
       document.removeEventListener("scroll", onScroll);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("click", onLinkClick);
-      if (flushTimer) clearInterval(flushTimer);
+      clearInterval(flushTimer);
     },
   };
 }
@@ -274,7 +278,8 @@ export function trackSearch(q: string, results: number): void {
     const term = q.trim();
     if (!term || typeof navigator === "undefined") return;
     const body = JSON.stringify({ kind: "search", q: term.slice(0, 120), results });
-    if (typeof navigator.sendBeacon === "function" && navigator.sendBeacon(ENDPOINT, body)) return;
+    const blob = typeof Blob === "function" ? new Blob([body], { type: "application/json" }) : body;
+    if (typeof navigator.sendBeacon === "function" && navigator.sendBeacon(ENDPOINT, blob)) return;
     void fetch(ENDPOINT, { method: "POST", body, keepalive: true, headers: { "content-type": "application/json" } }).catch(() => {});
   } catch {
     /* never affect the page */

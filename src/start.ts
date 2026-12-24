@@ -36,7 +36,8 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
   }
   if ((request.method === "GET" || request.method === "HEAD") && (path === "/photolab" || path.startsWith("/photolab/"))) {
     const file = path === "/photolab" ? "page.html" : path.slice("/photolab/".length);
-    if (file && !file.includes("..") && !file.includes("/")) {
+    const allowedPhotolab = new Set(["page.html", "01.jpg", "02.jpg", "03.jpg", "04.jpg"]);
+    if (allowedPhotolab.has(file)) {
       const env = await workerEnv();
       const media = env.MEDIA as { get?: (key: string) => Promise<{ body: ReadableStream; httpMetadata?: { contentType?: string } } | null> } | undefined;
       const obj = media?.get ? await media.get(`_photolab/${file}`) : null;
@@ -44,9 +45,12 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
         const headers = new Headers();
         headers.set("content-type", path === "/photolab" ? "text/html; charset=utf-8" : obj.httpMetadata?.contentType || "image/jpeg");
         headers.set("cache-control", path === "/photolab" ? "public, max-age=300" : "public, max-age=86400");
-        // These responses return before the baseline header block below, so the
-        // sniffing guard is applied here for the gallery frames.
+        headers.set("strict-transport-security", "max-age=31536000");
         headers.set("x-content-type-options", "nosniff");
+        headers.set("referrer-policy", "strict-origin-when-cross-origin");
+        headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
+        headers.set("content-security-policy", BASE_CSP);
+        if (path === "/photolab") headers.set("x-frame-options", "SAMEORIGIN");
         return new Response(request.method === "HEAD" ? null : obj.body, { headers });
       }
     }
@@ -74,6 +78,7 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
     try { headers.set("x-robots-tag", "noindex, nofollow"); } catch { /* immutable headers */ }
   }
   const type = headers.get("content-type") ?? "";
+  let geoConsent = false;
   if (type.includes("text/html") && request.method === "GET" && isCmpPath(path) && Rewriter) {
     // t161: the certified consent tool's head code goes first in <head>
     // (right after <meta charset>), ahead of every other script, ad hint and
@@ -81,10 +86,12 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
     // t164: then the owner's Settings → Custom head code (verification tags,
     // analytics, …), still inside <head> and independent of the ads switch.
     const [{ publicAdsSettings }, { publicCustomHead }] = await Promise.all([import("@/lib/ads/ads.server"), import("@/content/repository.server")]);
-    const [cmp, custom] = await Promise.all([
-      publicAdsSettings().then((s) => s.consent.cmpHead.trim(), () => ""),
+    const [adsSettings, custom] = await Promise.all([
+      publicAdsSettings().catch(() => null),
       publicCustomHead().catch(async () => (await import("@/content/site")).site.customHead),
     ]);
+    const cmp = adsSettings?.consent.cmpHead.trim() ?? "";
+    geoConsent = Boolean(adsSettings?.consent.enabled && adsSettings.consent.scope === "eea" && !cmp);
     const block = headBlock(cmp, custom);
     if (block) {
       const html = compactHeadBlock(block);
@@ -104,10 +111,12 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
     // Admin, preview and auth pages must never be cached. Public pages get a
     // short shared cache so they stay fast while settings changes still show
     // within about a minute.
-    const path = new URL(request.url).pathname;
-    const privatePath = /^\/(admin|preview|oauth|api|auth)(\/|$)/.test(path);
+    const privatePath = /^\/(admin|preview|oauth|api|auth|login)(\/|$)/.test(reqUrl.pathname);
     if (privatePath) headers.set("cache-control", "no-store");
-    else if (!headers.has("cache-control")) headers.set("cache-control", "public, max-age=60, s-maxage=60, stale-while-revalidate=300");
+    else if (!headers.has("cache-control")) {
+      headers.set("cache-control", "public, max-age=60, s-maxage=60, stale-while-revalidate=300");
+      if (geoConsent) headers.append("vary", "CF-IPCountry");
+    }
   }
   // Baseline headers on every response, not only HTML documents: JSON, XML,
   // images, fonts and redirects are all sniffable/collectable too, and several

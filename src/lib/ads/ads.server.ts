@@ -132,24 +132,31 @@ export function istDay(ms: number): string {
 
 export async function recordAdEvents(events: AdEvent[]): Promise<number> {
   const settings = await publicAdsSettings();
-  const known = new Map<string, Set<string>>();
-  for (const s of settings.slots) known.set(s.id, new Set([...s.creatives.map((c) => c.id), "house"]));
+  const known = new Map<string, Map<string, string>>();
+  for (const s of settings.slots) {
+    const creatives = new Map<string, string>([["house", ""]]);
+    for (const c of s.creatives) creatives.set(c.id, c.kind !== "code" ? c.sponsorId : "");
+    known.set(s.id, creatives);
+  }
   const sql = await getSql();
   const day = istDay(Date.now());
   const counts = new Map<string, { slot: string; creative: string; sponsor: string; imp: number; click: number }>();
   for (const e of events.slice(0, 30)) {
-    if (!known.get(e.slot)?.has(e.creative)) continue;
-    const creative = settings.slots.find((s) => s.id === e.slot)?.creatives.find((c) => c.id === e.creative);
-    const sponsor = creative && creative.kind !== "code" ? creative.sponsorId : "";
+    if (e.type !== "imp" && e.type !== "click") continue;
+    const sponsor = known.get(e.slot)?.get(e.creative);
+    if (sponsor === undefined) continue;
     const key = `${e.slot}|${e.creative}`;
     const row = counts.get(key) ?? { slot: e.slot, creative: e.creative, sponsor, imp: 0, click: 0 };
     if (e.type === "click") row.click += 1;
     else row.imp += 1;
     counts.set(key, row);
   }
-  for (const r of counts.values()) {
-    await sql`insert into ad_stats (day, slot_id, creative_id, sponsor_id, impressions, clicks) values (${day}, ${r.slot}, ${r.creative}, ${r.sponsor}, ${r.imp}, ${r.click}) on conflict (day, slot_id, creative_id) do update set impressions = impressions + excluded.impressions, clicks = clicks + excluded.clicks`;
-  }
+  await Promise.all(
+    [...counts.values()].map(
+      (r) =>
+        sql`insert into ad_stats (day, slot_id, creative_id, sponsor_id, impressions, clicks) values (${day}, ${r.slot}, ${r.creative}, ${r.sponsor}, ${r.imp}, ${r.click}) on conflict (day, slot_id, creative_id) do update set impressions = impressions + excluded.impressions, clicks = clicks + excluded.clicks`,
+    ),
+  );
   return counts.size;
 }
 

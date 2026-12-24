@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { absoluteUrl, articleJsonLd, breadcrumbJsonLd, canonicalOriginFrom, itemListJsonLd, metaDescription, newsSitemapXml, rssXml, sitemapXml, socialMeta, topicMetaDescription, websiteJsonLd, xmlEscape } from "./seo.ts";
+import { absoluteUrl, articleJsonLd, breadcrumbJsonLd, canonicalOriginFrom, itemListJsonLd, jsonLdScript, metaDescription, newsSitemapXml, rssXml, sitemapXml, socialMeta, topicMetaDescription, websiteJsonLd, xmlEscape } from "./seo.ts";
 
 const article = {
   slug: "hello-world",
@@ -150,4 +150,19 @@ test("t91: RSS full text + cover media, and og:image:alt", () => {
   assert.match(xml, /<media:content url="https:\/\/e\.com\/media\/media-1" medium="image" \/>/);
   const meta = socialMeta({ title: "T", description: "D", url: "https://e.com/a", type: "article", siteName: "S", image: "https://e.com/i.jpg", imageAlt: "A chart" });
   assert.ok(meta.some((m) => m.property === "og:image:alt" && m.content === "A chart"));
+});
+
+test("jsonLdScript escapes < and rssXml handles invalid dates and publisher fallback", () => {
+  const escaped = jsonLdScript({ title: "</script><script>alert(1)</script>" });
+  assert.doesNotMatch(escaped, /<\/script>/i);
+  assert.match(escaped, /\\u003c\/script>/);
+  const xml = rssXml({
+    origin: "https://e.com",
+    siteTitle: "T",
+    description: "D",
+    publisher: "Custom Pub",
+    articles: [{ ...article, publishedAt: "not-a-date", updatedAt: "also-bad" }],
+  });
+  assert.doesNotMatch(xml, /Invalid Date/);
+  assert.match(xml, /<dc:creator>Custom Pub<\/dc:creator>/);
 });

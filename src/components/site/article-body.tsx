@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from "react";
 import type { ArticleBlock } from "@/content/types";
 import { renderInline } from "@/components/markdown";
 import { stripCreditsAndSources } from "@/lib/automation/body";
+import { dedupeHeadingIds } from "@/components/site/reading-aids";
 import { inlinePlain } from "@/lib/inline-markdown";
 import { parseEmbed } from "@/lib/social-embed";
 import { SocialEmbed } from "@/components/site/social-embed";
@@ -11,25 +12,18 @@ import { SocialEmbed } from "@/components/site/social-embed";
  * renderer (bold, italic, links, entities …) — including At a glance items,
  * table cells, spec rows and callouts. No HTML passthrough.
  */
-export function ArticleBody({ blocks, before, after, inserts }: { blocks: ArticleBlock[]; before?: ReactNode; after?: ReactNode; inserts?: Record<number, ReactNode> }) {
+export function ArticleBody({ blocks, before, after, inserts, stripped = false }: { blocks: ArticleBlock[]; before?: ReactNode; after?: ReactNode; inserts?: Record<number, ReactNode>; stripped?: boolean }) {
+  const clean = stripped ? blocks : stripCreditsAndSources(blocks);
   return (
     <div className="article-body">
       {before}
-      <ProseBlocks blocks={stripCreditsAndSources(blocks)} inserts={inserts} />
+      <ProseBlocks blocks={clean} inserts={inserts} />
       {after}
     </div>
   );
 }
 
 const NUMERIC_CELL = /^[\s(]*[-+−~≈<>±]?\s*[$€£¥₹]?\s*\d[\d,.\s]*(%|x|×|[kKMBT]|bn|mn|GB|TB|MB|KB|mAh|Wh|W|V|Hz|kHz|MHz|GHz|ms|s|fps|nm|mm|cm|in|"|g|kg|lbs?|°C|°F|pts?|tokens?)?[\s)*]*$/;
-
-function slug(text: string): string {
-  return inlinePlain(text)
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 80);
-}
 
 function cellAlign(block: Extract<ArticleBlock, { type: "table" }>, col: number): "left" | "center" | "right" | undefined {
   const explicit = block.align?.[col];
@@ -39,13 +33,14 @@ function cellAlign(block: Extract<ArticleBlock, { type: "table" }>, col: number)
 }
 
 /** t148: `inserts` puts extra nodes (in-text ad slots) after the block at that index. */
-export function ProseBlocks({ blocks, inserts, offset = 0 }: { blocks: ArticleBlock[]; inserts?: Record<number, ReactNode>; offset?: number }) {
+export function ProseBlocks({ blocks, inserts, offset = 0, headingIds }: { blocks: ArticleBlock[]; inserts?: Record<number, ReactNode>; offset?: number; headingIds?: Map<number, string> }) {
+  const ids = headingIds ?? dedupeHeadingIds(blocks);
   if (inserts && Object.keys(inserts).length) {
     return (
       <>
         {blocks.map((block, index) => (
           <Fragment key={`${block.type}-${index}`}>
-            <ProseBlocks blocks={[block]} offset={index} />
+            <ProseBlocks blocks={[block]} offset={index} headingIds={ids} />
             {inserts[index] ?? null}
           </Fragment>
         ))}
@@ -66,7 +61,7 @@ export function ProseBlocks({ blocks, inserts, offset = 0 }: { blocks: ArticleBl
           case "heading": {
             const Tag = block.level === 4 ? "h4" : block.level === 3 ? "h3" : "h2";
             return (
-              <Tag key={key} id={slug(block.text) || undefined}>
+              <Tag key={key} id={ids.get(index) || undefined}>
                 {renderInline(block.text, key)}
               </Tag>
             );
