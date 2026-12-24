@@ -14,6 +14,7 @@ import type { MasterActor } from "@/content/master-mcp.server";
 import type { PublishSource } from "@/lib/publish-source";
 import { contrast, themeColors } from "@/lib/appearance";
 import { masterExistingArticleWrite, masterNewArticleWrite } from "./master/article-write";
+import { filterArticles, listAllArticlesSchema } from "./master/article-filter";
 
 export type MasterToolCtx = { actor: MasterActor; source: PublishSource | null; permissions?: MasterPermissionsMap };
 
@@ -268,45 +269,20 @@ const defs: Array<(ctx: MasterToolCtx) => ToolDefinition> = [
 
   tool({
     name: "list_all_articles",
-    title: "List all articles",
-    description: "List and search articles by title, slug, topic, tag, writer, status, type or date. Includes Normal and Special articles.",
-    schema: z.object({
-      q: z.string().trim().max(200).optional(),
-      status: z.enum(["draft", "published", "unpublished"]).optional(),
-      topic_id: z.string().trim().max(80).optional(),
-      tag_id: z.string().trim().max(80).optional(),
-      writer: z.string().trim().max(200).optional(),
-      article_type: z.enum(["special", "regular"]).optional(),
-      sort: z.enum(["updated", "published", "title"]).optional(),
-      from: z.string().trim().max(40).optional(),
-      to: z.string().trim().max(40).optional(),
-    }),
+    title: "List and filter articles",
+    description:
+      "List, search, and filter Normal and Special articles by status (draft, published, unpublished, scheduled, or multiple statuses), particular single date (date: YYYY-MM-DD), preset period (today, yesterday, last-7, last-28, last-30, last-90, this-month, last-month), custom date range (from/to, inclusive end-of-day in Asia/Kolkata or UTC), date_field (auto, published, updated, scheduled), topic/tag (ID, slug, or label), writer, article_type, flags (featured, has_cover, ai_edit_allowed, topic_review, scheduled), views/word-count ranges, sorting, and pagination.",
+    schema: listAllArticlesSchema,
     hints: { readOnlyHint: true, idempotentHint: true },
     resourceType: "article",
     run: async (input) => {
       const repo = await import("@/content/repository.server");
-      const data = await repo.adminList({
-        q: input.q,
-        status: input.status,
-        categoryId: input.topic_id,
-        tagId: input.tag_id,
-        sort: input.sort,
-        articleType: input.article_type,
+      const data = await repo.adminList({});
+      const result = filterArticles(data.articles, input, {
+        topics: data.categories,
+        tags: data.tags,
       });
-      let articles = data.articles as Array<Record<string, unknown> & { authorName?: string | null; publishedAt?: string | null; updatedAt?: string; title?: string }>;
-      if (input.writer) {
-        const w = input.writer.toLowerCase();
-        articles = articles.filter((a) => (a.authorName ?? "").toLowerCase().includes(w));
-      }
-      if (input.from) {
-        const from = Date.parse(input.from);
-        if (!Number.isNaN(from)) articles = articles.filter((a) => Date.parse(String(a.publishedAt ?? a.updatedAt ?? "")) >= from);
-      }
-      if (input.to) {
-        const to = Date.parse(input.to);
-        if (!Number.isNaN(to)) articles = articles.filter((a) => Date.parse(String(a.publishedAt ?? a.updatedAt ?? "")) <= to);
-      }
-      return { articles, topics: data.categories, tags: data.tags };
+      return { ...result, topics: data.categories, tags: data.tags };
     },
   }),
   tool({
