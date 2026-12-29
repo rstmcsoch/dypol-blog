@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouterState } from "@tanstack/react-router";
 import { useSite } from "./use-site";
 import { useCmpHead } from "./cmp-head";
+import { isPrivatePath } from "@/lib/ads/cmp";
 
 const COOKIE = "dypol-analytics-consent";
 type Consent = "accept" | "reject" | null;
@@ -16,13 +17,16 @@ type Consent = "accept" | "reject" | null;
 export function GoogleAnalytics() {
   const { analytics } = useSite();
   // The resolved location changes once the new page has loaded and rendered, so document.title is already the new page's.
-  const path = useRouterState({ select: (state) => { const location = state.resolvedLocation ?? state.location; return location.pathname + location.searchStr; } });
+  const locationInfo = useRouterState({ select: (state) => { const location = state.resolvedLocation ?? state.location; return { pathname: location.pathname, path: location.pathname + location.searchStr }; } });
+  const { pathname, path } = locationInfo;
+  const blocked = isPrivatePath(pathname);
   const [consent, setConsent] = useState<Consent>(null);
   const [ready, setReady] = useState(false);
   const configured = useRef("");
   const lastPage = useRef("");
   const cmp = !!useCmpHead();
   useEffect(() => {
+    if (blocked) return;
     if (cmp) {
       setConsent("accept");
       setReady(true);
@@ -31,9 +35,9 @@ export function GoogleAnalytics() {
     const value = document.cookie.split("; ").find((c) => c.startsWith(`${COOKIE}=`))?.split("=")[1];
     setConsent(value === "accept" || value === "reject" ? value : null);
     setReady(true);
-  }, [cmp]);
+  }, [blocked, cmp]);
   const id = analytics.measurementId;
-  const allowed = consent === "accept" && analytics.enabled && /^G-[A-Z0-9]+$/.test(id);
+  const allowed = !blocked && consent === "accept" && analytics.enabled && /^G-[A-Z0-9]+$/.test(id);
   useEffect(() => {
     if (!allowed) return;
     const flags = window as unknown as Record<string, unknown>;
@@ -62,7 +66,7 @@ export function GoogleAnalytics() {
     document.cookie = `${COOKIE}=${choice}; Path=/; Max-Age=15552000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
     setConsent(choice);
   };
-  if (!ready || cmp || consent || !analytics.enabled || !id) return null;
+  if (blocked || !ready || cmp || consent || !analytics.enabled || !id) return null;
   return <section className="consent-bar" aria-label="Analytics cookie preferences">
     <p>{analytics.consentText}</p>
     <div className="inline-actions">

@@ -22,10 +22,11 @@ async function count(request: Request, slug: string): Promise<Response> {
   const { workerEnv } = await import("@/lib/cf-env.server");
   const { writesAllowed } = await import("@/lib/write-guard.server");
   if (!(await writesAllowed())) return none;
-  const env = (await workerEnv()) as { MCP_LIMITER?: Limiter };
+  const env = (await workerEnv()) as { VIEW_LIMITER?: Limiter; MCP_LIMITER?: Limiter };
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  if (env.MCP_LIMITER) {
-    const { success } = await env.MCP_LIMITER.limit({ key: `view:${ip}:${slug}` });
+  const limiter = env.VIEW_LIMITER ?? env.MCP_LIMITER;
+  if (limiter) {
+    const { success } = await limiter.limit({ key: `view:${ip}:${slug}` });
     if (!success) return none;
   }
   try {

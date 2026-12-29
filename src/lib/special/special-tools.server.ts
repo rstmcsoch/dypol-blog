@@ -70,7 +70,7 @@ export type SpecialDeps = {
 const MAX_SPECIAL_BODY_CHARS = 400_000;
 const keySchema = z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9_.:-]+$/, "Use letters, digits, _ . : -");
 const idSchema = z.string().trim().min(1).max(80);
-const collectionSchema = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9_.:-]+$/).describe("Research collection: the idempotency_key you will submit with, or 'article:<article_id>'.");
+const collectionSchema = z.string().trim().min(1).max(120).regex(/^[A-Za-z0-9_.:-]+$/).describe("Research collection: the idempotency_key you will submit with. For an existing article pass `article_id` instead.");
 
 const sourceIn = z.object({
   title: z.string().trim().min(1).max(400),
@@ -285,6 +285,7 @@ async function collectionFor(
     return `article:${articleId}`;
   }
   if (!raw) throw new Error("Pass `collection` (your idempotency_key) or `article_id`.");
+  if (/^(article|image-quota):/i.test(raw)) throw new Error("Pass `article_id` instead of a reserved `collection` prefix.");
   return raw;
 }
 
@@ -412,6 +413,7 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
         if (!p.success) return invalid(p.error);
         try {
           const key = await collectionFor(p.data.collection, p.data.article_id, deps);
+          const ownerScope = p.data.article_id ? undefined : profileId;
           const r = await research();
           if (p.data.action === "add") {
             if (!p.data.source) return { ok: false, error: "Pass `source` to add." };
@@ -419,7 +421,7 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
             const { unsafeUrlReason } = await import("@/lib/automation/image-fetch");
             const badUrl = unsafeUrlReason(s.url);
             if (badUrl) return { ok: false, error: badUrl };
-            const existing = await r.readResearch(key, "source");
+            const existing = await r.readResearch(key, "source", ownerScope);
             const dup = existing.find((e) => e.data.url === s.url || (s.doi && e.data.doi === s.doi));
             if (dup) return { ok: true, data: { id: dup.id, duplicate: true } };
             const id = await r.addResearch(key, "source", { ...s, cited: true }, profileId);
@@ -427,10 +429,10 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
           }
           if (p.data.action === "remove") {
             if (!p.data.id) return { ok: false, error: "Pass `id` to remove." };
-            await r.removeResearch(key, p.data.id);
+            await r.removeResearch(key, p.data.id, ownerScope);
             return { ok: true, data: { removed: p.data.id } };
           }
-          const rows = (await r.readResearch(key, "source")).filter((e) => e.data.cited === true);
+          const rows = (await r.readResearch(key, "source", ownerScope)).filter((e) => e.data.cited === true);
           const list = rows.map((e) => ({ id: e.id, title: String(e.data.title ?? ""), url: String(e.data.url ?? ""), kind: e.data.kind ?? "web", publisher: e.data.publisher ?? undefined, authors: e.data.authors ?? undefined, published_at: e.data.published_at ?? undefined, doi: e.data.doi ?? undefined }));
           return { ok: true, data: p.data.action === "format" ? { formatted: list.map((s) => formatCitation({ title: s.title, url: s.url, authors: s.authors as string | undefined, publisher: s.publisher as string | undefined, publishedAt: s.published_at as string | undefined, doi: s.doi as string | undefined })), sources: list } : { sources: list } };
         } catch (error) {
@@ -627,17 +629,36 @@ export function specialResearchTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDe
         if (!(await writesAllowed())) return { ok: false, error: "This deployment is read-only for automation." };
         try {
           const key = await collectionFor(p.data.collection, p.data.article_id, deps);
+          const quotaKey = p.data.article_id ? key : `image-quota:${profileId}:${new Date().toISOString().slice(0, 10)}`;
+          const limit = ctx.settings.images.maxPerArticle;
           const r = await research();
-          const used = (await r.readResearch(key, "resource")).filter((x) => x.data.type === "generated-image").length;
-          if (used >= ctx.settings.images.maxPerArticle) return { ok: false, error: `The image limit for this article (${ctx.settings.images.maxPerArticle}) is reached.` };
+          const currentUsed = (await r.readResearch(quotaKey, "resource")).filter((x) => x.data.type === "generated-image").length;
+          if (currentUsed >= limit) return { ok: false, error: `The image limit for this ${p.data.article_id ? "article" : "profile today"} (${limit}) is reached.` };
           const env = (await workerEnv()) as KeyEnv;
           const provider = ctx.settings.images.provider as "xai" | "openai";
           const apiKey = keyFor(provider, env);
           if (!apiKey) return { ok: false, error: `No ${provider === "xai" ? "XAI_API_KEY" : "OPENAI_API_KEY"} secret is configured, so images cannot be generated.` };
-          const bytes = await generateImageBytes(provider, apiKey.value, p.data.prompt);
-          const { uploadMediaBytes } = await import("@/content/repository.server");
-          const uploaded = await uploadMediaBytes({ filename: `special-${Date.now()}.${bytes.mime.split("/")[1]}`, mime: bytes.mime, alt: p.data.alt, bytes: bytes.bytes });
-          await r.addResearch(key, "resource", { type: "generated-image", mediaId: uploaded.id, provider, prompt: p.data.prompt.slice(0, 500) }, profileId);
+          const reservationId = await r.addResearch(quotaKey, "resource", { type: "generated-image", status: "pending", provider, prompt: p.data.prompt.slice(0, 500) }, profileId);
+          // Re-check after insert so parallel requests cannot both pass the cap.
+          const afterRows = (await r.readResearch(quotaKey, "resource")).filter((x) => x.data.type === "generated-image");
+          const rank = afterRows.findIndex((x) => x.id === reservationId);
+          if (afterRows.length > limit && (rank < 0 || rank >= limit)) {
+            await r.removeResearch(quotaKey, reservationId).catch(() => undefined);
+            return { ok: false, error: `The image limit for this ${p.data.article_id ? "article" : "profile today"} (${limit}) is reached.` };
+          }
+          let uploaded: { id: string };
+          try {
+            const bytes = await generateImageBytes(provider, apiKey.value, p.data.prompt);
+            const { uploadMediaBytes } = await import("@/content/repository.server");
+            uploaded = await uploadMediaBytes({ filename: `special-${Date.now()}.${bytes.mime.split("/")[1]}`, mime: bytes.mime, alt: p.data.alt, bytes: bytes.bytes });
+            await r.addResearch(quotaKey, "resource", { type: "generated-image", status: "stored", mediaId: uploaded.id, provider, prompt: p.data.prompt.slice(0, 500) }, profileId, reservationId);
+            if (quotaKey !== key) {
+              await r.addResearch(key, "resource", { type: "generated-image", mediaId: uploaded.id, provider, prompt: p.data.prompt.slice(0, 500) }, profileId);
+            }
+          } catch (genErr) {
+            await r.removeResearch(quotaKey, reservationId).catch(() => undefined);
+            throw genErr;
+          }
           await log("generate_special_image", "stored", { mediaId: uploaded.id, provider });
           return { ok: true, data: { media_id: uploaded.id, path: `/media/${uploaded.id}`, alt: p.data.alt, credit: `Illustration: AI-generated (${provider === "xai" ? "xAI" : "OpenAI"})`, markdown: `![${p.data.alt}](media:${uploaded.id} "Illustration: AI-generated")` } };
         } catch (error) {
@@ -655,7 +676,7 @@ export async function generateImageBytes(provider: "xai" | "openai", apiKey: str
   const req = provider === "xai"
     ? { url: "https://api.x.ai/v1/images/generations", body: { model: "grok-2-image", prompt, n: 1, response_format: "b64_json" } }
     : { url: "https://api.openai.com/v1/images/generations", body: { model: "gpt-image-1", prompt, n: 1, size: "1536x1024" } };
-  const res = await fetcher(req.url, { method: "POST", headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" }, body: JSON.stringify(req.body) });
+  const res = await fetcher(req.url, { method: "POST", headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" }, body: JSON.stringify(req.body), signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`The image provider answered HTTP ${res.status}.`);
   const json = (await res.json()) as { data?: Array<{ b64_json?: string }> };
   const b64 = json.data?.[0]?.b64_json;
@@ -786,8 +807,8 @@ export async function specialPublishBlock(articleId: string, mode: "automatic" |
   try {
     const parsed = q[0]?.quality ? (JSON.parse(q[0].quality) as { ok?: boolean; blocking?: string[]; version?: number }) : null;
     if (!parsed?.ok) return `The special article has not passed its quality report${parsed?.blocking?.length ? ` (${parsed.blocking.join(", ")})` : ""}.`;
-    if (typeof parsed.version === "number" && Number(q[0]?.version) !== parsed.version) {
-      return `The special article quality report is for v${parsed.version}, but the current version is v${q[0]?.version}. Run special_quality_report again before publishing.`;
+    if (typeof parsed.version !== "number" || Number(q[0]?.version) !== parsed.version) {
+      return `The special article quality report is ${typeof parsed.version === "number" ? `for v${parsed.version}` : "missing a version"}, but the current version is v${q[0]?.version}. Run special_quality_report again before publishing.`;
     }
   } catch {
     return "The special article has no quality report yet.";

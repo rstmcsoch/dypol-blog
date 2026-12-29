@@ -18,6 +18,7 @@ import { themeColors } from "@/lib/appearance";
 import { appearanceCss } from "@/lib/appearance";
 import { GoogleAnalytics } from "@/components/site/google-analytics";
 import { site as fallbackSite } from "@/content/site";
+import { isPrivatePath, normalizePathname } from "@/lib/ads/cmp";
 import appCss from "../styles.css?url";
 import eventsCss from "../styles-events.css?url";
 // t88: preload the latin display font. It sets the header/headline metrics;
@@ -70,6 +71,8 @@ export const Route = createRootRoute({
 const webpushrSnippet = `(function(w,d, s, id) {if(typeof(w.webpushr)!=='undefined') return;w.webpushr=w.webpushr||function(){(w.webpushr.q=w.webpushr.q||[]).push(arguments)};var js, fjs = d.getElementsByTagName(s)[0];js = d.createElement(s); js.id = id;js.async=1;js.src = "https://cdn.webpushr.com/app.min.js";fjs.parentNode.appendChild(js);}(window,document, 'script', 'webpushr-jssdk'));webpushr('setup',{'key':'BN4PyWH1GyffjSpRf314qyn_3UM-hHR7M2lRPWw_FzyonXY9QiOjY8sdDx4neZyTvAFgQrb9Gv9-mE94vghJzqU' });`;
 
 function RootShell({ children }: { children: ReactNode }) {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const showWebpushr = !isPrivatePath(pathname);
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
@@ -82,9 +85,11 @@ function RootShell({ children }: { children: ReactNode }) {
         <PreviewHostBridge />
         <AuthProvider>{children}</AuthProvider>
         <Scripts />
-        {/* start webpushr code */}
-        <script dangerouslySetInnerHTML={{ __html: webpushrSnippet }} />
-        {/* end webpushr code */}
+        {showWebpushr && (
+          /* start webpushr code */
+          <script dangerouslySetInnerHTML={{ __html: webpushrSnippet }} />
+          /* end webpushr code */
+        )}
       </body>
     </html>
   );
@@ -94,9 +99,11 @@ function RootLayout() {
   const site = useSite();
   const event = useEvent();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const desk = pathname === "/admin" || pathname.startsWith("/admin/");
+  const normalized = normalizePathname(pathname);
+  const desk = normalized === "/admin" || normalized.startsWith("/admin/");
+  const isPrivate = isPrivatePath(pathname);
   // GoogleAnalytics stays the first child of a stable fragment so switching
-  // between the public shell and the admin desk never remounts its tracker.
+  // between public pages never remounts its tracker, while private/preview paths skip it.
   if (desk) return <Outlet />;
   // Event colours are their own variables: the owner's accent/theme tokens are untouched.
   const eventStyle = event
@@ -104,7 +111,7 @@ function RootLayout() {
     : undefined;
   return (
     <>
-    <GoogleAnalytics />
+    {!isPrivate && <GoogleAnalytics />}
     <div
       className="site"
       data-event={event ? event.theme : undefined}
@@ -125,7 +132,7 @@ function RootLayout() {
       </main>
       <SiteFooter />
       <ExternalLinkGuard />
-      <AdsRuntime />
+      {!isPrivate && <AdsRuntime />}
     </div>
     </>
   );

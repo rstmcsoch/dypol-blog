@@ -27,7 +27,7 @@ const BeaconPayload = z.object({
   engagedSession: z.boolean().default(false),
   maxScroll: z.number().int().min(0).max(100).default(0),
   completed: z.boolean().default(false),
-  linkClicks: z.array(z.object({ to: z.string().max(200) })).max(50).default([]),
+  linkClicks: z.array(z.object({ to: z.string().max(200) })).max(10).default([]),
   milestones: z.array(z.number().int().min(0).max(100)).max(5).default([]),
   final: z.boolean().default(false),
 });
@@ -149,6 +149,13 @@ async function count(request: Request): Promise<Response> {
     const cf = (request as unknown as { cf?: { country?: string } }).cf;
     const country = typeof cf?.country === "string" && /^[A-Z]{2}$/.test(cf.country) ? cf.country : null;
 
+    let validArticleId: string | null = null;
+    if (input.articleId) {
+      const exists = await sql<{ id: string }>`select id from articles where id = ${input.articleId} limit 1`;
+      if (exists.length === 0) return none();
+      validArticleId = input.articleId;
+    }
+
     // Session registry: one row per reader session, aggregates only.
     await sql`
       insert into analytics_sessions (session_id, started_at, last_seen, source, medium, referrer_domain, device_category, country, page_views, engaged_seconds, bounced)
@@ -161,12 +168,12 @@ async function count(request: Request): Promise<Response> {
         bounced = case when (page_views + excluded.page_views) <= 1 then 1 else 0 end
     `;
 
-    if (input.articleId) {
+    if (validArticleId) {
       // Key events (GA4 "engaged" signal): internal article-link clicks.
       const keyEvents = input.linkClicks.filter((c) => c.to.startsWith("/articles/") || c.to.startsWith("/special/")).length;
       await sql`
         insert into analytics_article_session (article_id, date, session_id, page_views, engaged_seconds, engaged_sessions, max_scroll, completed, key_events, first_at, last_at)
-        values (${input.articleId}, ${date}, ${input.sessionId}, ${input.pageViews}, ${input.engagedSeconds}, ${input.engagedSession ? 1 : 0}, ${input.maxScroll}, ${input.completed ? 1 : 0}, ${keyEvents}, ${now}, ${now})
+        values (${validArticleId}, ${date}, ${input.sessionId}, ${input.pageViews}, ${input.engagedSeconds}, ${input.engagedSession ? 1 : 0}, ${input.maxScroll}, ${input.completed ? 1 : 0}, ${keyEvents}, ${now}, ${now})
         on conflict (article_id, date, session_id) do update set
           page_views = page_views + excluded.page_views,
           engaged_seconds = engaged_seconds + excluded.engaged_seconds,

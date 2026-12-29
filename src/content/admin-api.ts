@@ -609,18 +609,22 @@ export const adminLoginVerify = createServerFn({ method: "POST" })
     assertSameOrigin();
     await signInGateOrThrow();
     const auth = await import("@/lib/auth/admin.server");
-    const userId = await auth.readPendingChallenge();
-    if (userId === null) return { ok: false, stage: "expired" as const };
+    const challenge = await auth.readPendingChallengeDetails();
+    if (!challenge) return { ok: false, stage: "expired" as const };
     const keyMaterial = await auth.deskKeyMaterial();
     if (!keyMaterial) return { ok: false, stage: "expired" as const };
     const { getSql } = await import("@/lib/db");
     const users = await import("@/lib/auth/admin-users.server");
     const sql = await getSql();
     await users.ensureAdminTables(sql);
-    const user = await users.getUserById(sql, userId);
+    const user = await users.getUserById(sql, challenge.userId);
     if (!user || user.totp_enabled !== 1) return { ok: false, stage: "expired" as const };
     const factor = await users.checkSecondFactor(sql, keyMaterial, user, data.code);
     if (!factor) return { ok: false, stage: "code" as const };
+    if (!(await auth.consumePendingChallenge(challenge.nonce, challenge.expiresAt))) {
+      auth.clearPendingChallenge();
+      return { ok: false, stage: "expired" as const };
+    }
     auth.clearPendingChallenge();
     const issued = await auth.issueDeskSession();
     return issued ? { ok: true, stage: "done" as const, via: factor } : { ok: false, stage: "expired" as const };
@@ -683,9 +687,13 @@ export const adminSecuritySetupConfirm = createServerFn({ method: "POST" })
   .validator((input: { code: string }) => ({ code: String(input?.code ?? "").slice(0, 64) }))
   .handler(async ({ data }) => {
     await writeGuard();
+    await signInGateOrThrow();
     const { sql, users, keyMaterial } = await securityContext();
     const user = await users.getAnyUser(sql);
     if (!user) return { ok: false as const, reason: "no-pending" as const, message: "Setup was not started. Create your credentials first." };
+    if (user.totp_enabled === 1) {
+      return { ok: false as const, reason: "no-pending" as const, message: "Password login is already set up. Use the 2FA reset option below." };
+    }
     const outcome = await users.confirmTotp(sql, keyMaterial, user, data.code);
     if (outcome.status !== "ok") {
       const { confirmMismatchMessage } = await import("@/lib/auth/admin-credentials");
@@ -716,7 +724,8 @@ export const adminSecurityChangePassword = createServerFn({ method: "POST" })
   }))
   .handler(async ({ data }) => {
     await writeGuard();
-    const { sql, users, keyMaterial } = await securityContext();
+    await signInGateOrThrow();
+    const { auth, sql, users, keyMaterial } = await securityContext();
     const user = await users.getEnabledUser(sql);
     if (!user) throw new Error("Password login is not set up yet.");
     if (!(await users.verifyPasswordForUser(user, data.currentPassword))) throw new Error("Current password or code is not right.");
@@ -724,6 +733,8 @@ export const adminSecurityChangePassword = createServerFn({ method: "POST" })
     const creds = await import("@/lib/auth/admin-credentials");
     if (!creds.validPassword(data.newPassword)) throw new Error(`New password needs at least ${creds.PASSWORD_MIN_LENGTH} characters.`);
     await users.updatePassword(sql, user.id, data.newPassword);
+    await auth.revokeCurrentSessionNonce();
+    await auth.issueDeskSession();
     return { ok: true };
   });
 
@@ -734,6 +745,7 @@ export const adminSecurityResetTotpStart = createServerFn({ method: "POST" })
   }))
   .handler(async ({ data }) => {
     await writeGuard();
+    await signInGateOrThrow();
     const { sql, users, keyMaterial } = await securityContext();
     const user = await users.getEnabledUser(sql);
     if (!user) throw new Error("Password login is not set up yet.");
@@ -750,7 +762,8 @@ export const adminSecurityResetTotpConfirm = createServerFn({ method: "POST" })
   .validator((input: { code: string }) => ({ code: String(input?.code ?? "").slice(0, 64) }))
   .handler(async ({ data }) => {
     await writeGuard();
-    const { sql, users, keyMaterial } = await securityContext();
+    await signInGateOrThrow();
+    const { auth, sql, users, keyMaterial } = await securityContext();
     const user = await users.getEnabledUser(sql);
     if (!user) throw new Error("Password login is not set up yet.");
     const outcome = await users.confirmTotp(sql, keyMaterial, user, data.code);
@@ -764,6 +777,8 @@ export const adminSecurityResetTotpConfirm = createServerFn({ method: "POST" })
       );
     }
     const recoveryCodes = await users.replaceRecoveryCodes(sql, user.id);
+    await auth.revokeCurrentSessionNonce();
+    await auth.issueDeskSession();
     return { ok: true, recoveryCodes };
   });
 
@@ -774,6 +789,7 @@ export const adminSecurityRegenRecovery = createServerFn({ method: "POST" })
   }))
   .handler(async ({ data }) => {
     await writeGuard();
+    await signInGateOrThrow();
     const { sql, users, keyMaterial } = await securityContext();
     const user = await users.getEnabledUser(sql);
     if (!user) throw new Error("Password login is not set up yet.");

@@ -83,15 +83,55 @@ export function decodeEntities(s: string): string {
   });
 }
 
+const DROPPED_HTML_TAGS = new Set(["script", "style", "noscript", "svg", "nav", "footer", "header", "form", "iframe", "template"]);
+
+function stripHtmlBlocks(html: string): string {
+  const lower = html.toLowerCase();
+  const out: string[] = [];
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) { out.push(html.slice(i)); break; }
+    out.push(html.slice(i, lt));
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end < 0) break;
+      out.push(" ");
+      i = end + 3;
+      continue;
+    }
+    let nameEnd = lt + 1;
+    while (nameEnd < lower.length && lower.charCodeAt(nameEnd) >= 97 && lower.charCodeAt(nameEnd) <= 122) nameEnd += 1;
+    const tag = lower.slice(lt + 1, nameEnd);
+    const after = lower.charCodeAt(nameEnd);
+    const isBoundary = nameEnd > lt + 1 && (after <= 32 || after === 62 || after === 47);
+    if (isBoundary && DROPPED_HTML_TAGS.has(tag)) {
+      const closeTag = `</${tag}`;
+      let closePos = lower.indexOf(closeTag, nameEnd);
+      if (closePos < 0) break;
+      while (closePos >= 0) {
+        const gt = lower.indexOf(">", closePos + closeTag.length);
+        if (gt < 0) { closePos = -1; break; }
+        const sep = lower.charCodeAt(closePos + closeTag.length);
+        if (sep <= 32 || sep === 62) { i = gt + 1; out.push(" "); break; }
+        closePos = lower.indexOf(closeTag, closePos + closeTag.length);
+      }
+      if (closePos < 0) break;
+      continue;
+    }
+    out.push("<");
+    i = lt + 1;
+  }
+  return out.join("");
+}
+
 /** Readable text from HTML: drops script/style/nav/footer, keeps headings and paragraphs as lines. */
 export function htmlToText(html: string, base?: string): { title: string; description: string; text: string; links: string[]; published: string | null } {
   const title = decodeEntities((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").replace(/\s+/g, " ").trim()).slice(0, 300);
   const meta = (name: string) => html.match(new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]*content=["']([^"']*)["']`, "i"))?.[1] ?? html.match(new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:name|property)=["']${name}["']`, "i"))?.[1] ?? "";
   const description = decodeEntities(meta("description") || meta("og:description")).slice(0, 500);
   const published = meta("article:published_time") || meta("date") || null;
-  const body = (html.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html)
-    .replace(/<(script|style|noscript|svg|nav|footer|header|form|iframe|template)\b[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ");
+  const body = stripHtmlBlocks(html.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html);
   const links: string[] = [];
   for (const m of body.matchAll(/<a\b[^>]*href=["']([^"'#]+)["']/gi)) {
     try {

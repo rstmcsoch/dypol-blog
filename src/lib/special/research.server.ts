@@ -16,12 +16,16 @@ export function collectionKey(raw: string): string {
   return key;
 }
 
-export async function readResearch(key: string, kind?: ResearchKind): Promise<ResearchRow[]> {
+export async function readResearch(key: string, kind?: ResearchKind, profileId?: string): Promise<ResearchRow[]> {
   const sql = await getSql();
   const k = collectionKey(key);
   const rows = kind
-    ? await sql<{ id: string; kind: ResearchKind; data: string; created_at: string; profile_id: string }>`select id, kind, data, created_at, profile_id from special_research where collection_key = ${k} and kind = ${kind} order by created_at limit ${MAX_ROWS}`
-    : await sql<{ id: string; kind: ResearchKind; data: string; created_at: string; profile_id: string }>`select id, kind, data, created_at, profile_id from special_research where collection_key = ${k} order by created_at limit ${MAX_ROWS}`;
+    ? profileId
+      ? await sql<{ id: string; kind: ResearchKind; data: string; created_at: string; profile_id: string }>`select id, kind, data, created_at, profile_id from special_research where collection_key = ${k} and kind = ${kind} and (profile_id = ${profileId} or profile_id is null) order by created_at limit ${MAX_ROWS}`
+      : await sql<{ id: string; kind: ResearchKind; data: string; created_at: string; profile_id: string }>`select id, kind, data, created_at, profile_id from special_research where collection_key = ${k} and kind = ${kind} order by created_at limit ${MAX_ROWS}`
+    : profileId
+      ? await sql<{ id: string; kind: ResearchKind; data: string; created_at: string; profile_id: string }>`select id, kind, data, created_at, profile_id from special_research where collection_key = ${k} and (profile_id = ${profileId} or profile_id is null) order by created_at limit ${MAX_ROWS}`
+      : await sql<{ id: string; kind: ResearchKind; data: string; created_at: string; profile_id: string }>`select id, kind, data, created_at, profile_id from special_research where collection_key = ${k} order by created_at limit ${MAX_ROWS}`;
   return rows.map((r) => {
     let data: { [key: string]: Json } = {};
     try { data = JSON.parse(r.data) as { [key: string]: Json }; } catch { /* keep empty */ }
@@ -37,11 +41,16 @@ export async function addResearch(key: string, kind: ResearchKind, data: Record<
   const rowId = id ?? `res_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const json = JSON.stringify(data).slice(0, 60_000);
   await sql`insert into special_research (id, collection_key, profile_id, kind, data, created_at) values (${rowId}, ${k}, ${profileId}, ${kind}, ${json}, ${new Date().toISOString()})
-    on conflict (id) do update set data = excluded.data`;
+    on conflict (id) do update set data = excluded.data where collection_key = excluded.collection_key and (profile_id = excluded.profile_id or profile_id is null)`;
   return rowId;
 }
 
-export async function removeResearch(key: string, id: string): Promise<void> {
+export async function removeResearch(key: string, id: string, profileId?: string): Promise<void> {
   const sql = await getSql();
-  await sql`delete from special_research where collection_key = ${collectionKey(key)} and id = ${id}`;
+  const k = collectionKey(key);
+  if (profileId) {
+    await sql`delete from special_research where collection_key = ${k} and id = ${id} and (profile_id = ${profileId} or profile_id is null)`;
+    return;
+  }
+  await sql`delete from special_research where collection_key = ${k} and id = ${id}`;
 }
