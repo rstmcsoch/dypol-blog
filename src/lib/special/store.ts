@@ -109,10 +109,10 @@ async function commitPointer(sql: StoreSql, id: string, w: Written, by: string, 
   const now = new Date().toISOString();
   await sql`insert into special_article_versions (article_id, version, r2_key, sha256, bytes, word_count, created_at, created_by, note)
     values (${id}, ${w.version}, ${w.key}, ${w.sha}, ${w.bytes}, ${w.words}, ${now}, ${by.slice(0, 60)}, ${note.slice(0, 200)})`;
-  await sql`insert into special_article_state (article_id, current_version, word_count, search_text, updated_at)
-    values (${id}, ${w.version}, ${w.words}, ${w.searchText}, ${now})
+  await sql`insert into special_article_state (article_id, current_version, word_count, search_text, updated_at, quality_report)
+    values (${id}, ${w.version}, ${w.words}, ${w.searchText}, ${now}, null)
     on conflict (article_id) do update set current_version = excluded.current_version, word_count = excluded.word_count,
-      search_text = excluded.search_text, updated_at = excluded.updated_at`;
+      search_text = excluded.search_text, updated_at = excluded.updated_at, quality_report = null`;
 }
 
 export type SaveRows = (articleId: string, isNew: boolean) => Promise<{ id: string; slug: string; status: string }>;

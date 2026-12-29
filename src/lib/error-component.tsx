@@ -15,10 +15,10 @@ const FALLBACK_MESSAGE = "An unexpected error occurred. Try reloading the page."
  * renders for errors thrown outside a route match, where route context may be
  * unavailable. No `window` (SSR) means no detail, which is the safe default.
  */
-const DESK_PATH = /^\/(admin|preview)(\/|$)/;
+import { isAdminOrPreviewPath } from "@/lib/ads/cmp";
 
 function detailAllowed(): boolean {
-  return typeof window !== "undefined" && DESK_PATH.test(window.location.pathname);
+  return typeof window !== "undefined" && isAdminOrPreviewPath(window.location.pathname);
 }
 
 function errorMessage(error: unknown): string {

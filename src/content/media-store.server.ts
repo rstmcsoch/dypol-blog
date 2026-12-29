@@ -525,13 +525,24 @@ const serveRows = new Map<string, { row: ServeRow | null; at: number }>();
 
 /** Drops cached rows after a write in this isolate (other isolates expire by TTL; `?v=` mismatches re-read). */
 export function forgetServedMedia(id?: string): void {
-  if (id) serveRows.delete(id);
-  else serveRows.clear();
+  if (id) {
+    serveRows.delete(id);
+    serveMisses.delete(id);
+  } else {
+    serveRows.clear();
+    serveMisses.clear();
+  }
 }
+
+const serveMisses = new Map<string, number>();
+const SERVE_MISS_MAX = 200;
+const SERVE_VERSION_REFRESH_MS = 15_000;
 
 async function serveRow(db: D1Binding, id: string, fresh: boolean): Promise<ServeRow | null> {
   const hit = serveRows.get(id);
   if (!fresh && hit && Date.now() - hit.at < SERVE_TTL_MS) return hit.row;
+  const missAt = serveMisses.get(id);
+  if (!fresh && missAt !== undefined && Date.now() - missAt < SERVE_TTL_MS) return null;
   const select = () =>
     db.prepare("select object_key, mime, hero_key, thumb_key, byte_size, hero_byte_size, thumb_byte_size from media where id = ?").bind(id).all<ServeRow>();
   let result: { results?: ServeRow[] };
@@ -543,6 +554,16 @@ async function serveRow(db: D1Binding, id: string, fresh: boolean): Promise<Serv
     result = await select();
   }
   const row = result.results?.[0] ?? null;
+  if (!row) {
+    serveRows.delete(id);
+    if (serveMisses.size >= SERVE_MISS_MAX) {
+      const oldest = serveMisses.keys().next().value;
+      if (oldest !== undefined) serveMisses.delete(oldest);
+    }
+    serveMisses.set(id, Date.now());
+    return null;
+  }
+  serveMisses.delete(id);
   if (serveRows.size >= SERVE_MAX) {
     const oldest = serveRows.keys().next().value;
     if (oldest !== undefined) serveRows.delete(oldest);
@@ -576,8 +597,17 @@ export async function serveMedia(
   const env = await readMediaBindings();
   if (!env?.MEDIA || !env.DB) throw new MediaBindingError();
   let row = await serveRow(env.DB, id, options.fresh === true);
-  // A stale cached row must never be pinned under a newer immutable URL.
-  if (row && options.requestedVersion && options.requestedVersion !== mediaVersion(row)) row = await serveRow(env.DB, id, true);
+  // A stale cached row must never be pinned under a newer immutable URL,
+  // but cooldown prevents ?v=<random> floods from forcing a D1 read per request.
+  const cachedHit = serveRows.get(id);
+  if (
+    row &&
+    options.requestedVersion &&
+    options.requestedVersion !== mediaVersion(row) &&
+    (!cachedHit || Date.now() - cachedHit.at >= SERVE_VERSION_REFRESH_MS)
+  ) {
+    row = await serveRow(env.DB, id, true);
+  }
   if (!row) return null;
   const version = mediaVersion(row);
   const key = variant === "thumb" ? row.thumb_key || row.hero_key || row.object_key : row.hero_key || row.object_key;

@@ -198,6 +198,9 @@ export function cloudTools(ctx: SpecialCtx, deps: SpecialDeps): ToolDefinition[]
             const [repo, settings] = await Promise.all([import("@/content/repository.server"), deps.loadSettings(deps.profileId)]);
             await repo.getArticleForAi(p.data.article_id, { profileId: deps.profileId, isMaster: deps.isMaster, editAllDrafts: settings.aiMayEditAllDrafts }, "edit");
           }
+          if (p.data.collection && /^(article|image-quota):/i.test(p.data.collection) && !p.data.article_id) {
+            return { ok: false, error: "Pass `article_id` instead of a reserved `collection` prefix." };
+          }
           const key = p.data.article_id ? `article:${p.data.article_id}` : p.data.collection;
           if (key) {
             const { writesAllowed } = await import("@/lib/write-guard.server");

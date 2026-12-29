@@ -1,7 +1,7 @@
 import { getCookie, getRequest, setCookie, deleteCookie } from "@tanstack/react-start/server";
 import { workerEnv } from "../cf-env.server";
 import { checkSignIn, clientKey, type LimitDecision } from "./sign-in-limit.ts";
-import { issueChallenge, verifyChallenge, CHALLENGE_TTL_SECONDS } from "./admin-credentials.ts";
+import { issueChallenge, verifyChallengeDetails, CHALLENGE_TTL_SECONDS } from "./admin-credentials.ts";
 import { tokenSignInAllowed, type PasswordSetupState } from "./login-mode.ts";
 import { issueSession, SESSION_TTL_SECONDS, sessionKey, tokenMatches, verifySession } from "./session-token.ts";
 import { assertSameOrigin, ReadOnlyError, writesAllowed } from "../write-guard.server";
@@ -51,8 +51,8 @@ export async function deskConfigured(): Promise<boolean> {
 
 let revokedTableReady = false;
 
-/** t79 (SEC-005): server-side logout revocation (hashed nonces in D1). */
-async function sessionRevoked(nonce: string): Promise<boolean> {
+/** t79 (SEC-005): server-side logout revocation (hashed nonces in D1) + credential-change cutoff. */
+async function sessionRevoked(nonce: string, issuedAt: number): Promise<boolean> {
   try {
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
@@ -62,8 +62,14 @@ async function sessionRevoked(nonce: string): Promise<boolean> {
     }
     const { sha256Hex } = await import("@/lib/mcp/consumed.server");
     const hash = await sha256Hex(`desk:${nonce}`);
-    const rows = await sql`select 1 as ok from revoked_sessions where nonce_hash = ${hash} limit 1`;
-    return rows.length > 0;
+    const [rows, validAfterRows] = await Promise.all([
+      sql`select 1 as ok from revoked_sessions where nonce_hash = ${hash} limit 1`,
+      sql<{ v: number | null }>`select max(sessions_valid_after) as v from admin_users`.catch(() => [] as Array<{ v: number | null }>),
+    ]);
+    if (rows.length > 0) return true;
+    const validAfter = Number(validAfterRows[0]?.v ?? 0) || 0;
+    if (validAfter > 0 && issuedAt < validAfter) return true;
+    return false;
   } catch {
     return false; // revocation store unavailable: session HMAC+expiry still gate access
   }
@@ -75,7 +81,7 @@ export async function requireAdmin(): Promise<AdminIdentity> {
   const cookie = getCookie(COOKIE) ?? "";
   const check = cookie ? await verifySession(s.key, cookie) : null;
   if (!check?.ok) throw new UnauthorizedError();
-  if (await sessionRevoked(check.nonce)) throw new UnauthorizedError();
+  if (await sessionRevoked(check.nonce, check.issuedAt)) throw new UnauthorizedError();
   return { id: "editor", email: null, mode: "account" };
 }
 
@@ -95,7 +101,7 @@ export async function deskSessionFromCookieHeader(cookieHeader: string | null): 
     try { value = decodeURIComponent(raw); } catch { /* already raw */ }
     const check = await verifySession(s.key, value);
     if (!check.ok) return false;
-    return !(await sessionRevoked(check.nonce));
+    return !(await sessionRevoked(check.nonce, check.issuedAt));
   } catch {
     return false;
   }
@@ -194,21 +200,44 @@ export async function setPendingChallenge(userId: number): Promise<void> {
     maxAge: CHALLENGE_TTL_SECONDS,
   });
 }
-export async function readPendingChallenge(): Promise<number | null> {
+export async function readPendingChallengeDetails(): Promise<{ userId: number; nonce: string; expiresAt: number } | null> {
   const s = await secrets();
   if (!s) return null;
   const value = getCookie(CHALLENGE_COOKIE) ?? "";
   if (!value) return null;
-  const result = await verifyChallenge(s.key, value);
-  return result.ok ? result.userId : null;
+  const result = await verifyChallengeDetails(s.key, value);
+  return result.ok ? { userId: result.userId, nonce: result.nonce, expiresAt: result.expiresAt } : null;
+}
+export async function readPendingChallenge(): Promise<number | null> {
+  const info = await readPendingChallengeDetails();
+  return info ? info.userId : null;
+}
+/** Atomically marks a 2FA challenge nonce as spent so captured cookies cannot be replayed. */
+export async function consumePendingChallenge(nonce: string, expiresAt: number): Promise<boolean> {
+  try {
+    const { getSql } = await import("@/lib/db");
+    const sql = await getSql();
+    if (!revokedTableReady) {
+      await sql`create table if not exists revoked_sessions (nonce_hash text primary key, expires_at integer not null)`;
+      revokedTableReady = true;
+    }
+    const { sha256Hex } = await import("@/lib/mcp/consumed.server");
+    const hash = await sha256Hex(`2fa:${nonce}`);
+    const inserted = await sql<{ n: number }>`insert into revoked_sessions (nonce_hash, expires_at) values (${hash}, ${expiresAt}) on conflict (nonce_hash) do nothing returning 1 as n`.catch(() => [] as Array<{ n: number }>);
+    if (inserted.length > 0) return true;
+    // Distinguish already-used from executors without RETURNING.
+    const existing = await sql`select 1 as ok from revoked_sessions where nonce_hash = ${hash} limit 1`;
+    return existing.length === 0;
+  } catch {
+    return true; // availability fallback matches sessionRevoked
+  }
 }
 export function clearPendingChallenge(): void {
   deleteCookie(CHALLENGE_COOKIE, { path: "/" });
 }
 
-export async function signOutDesk(): Promise<void> {
-  // Revoke the presented session server-side first (SEC-005): a copied
-  // cookie stops working immediately, not at its 12-hour expiry.
+/** Revoke the currently presented session nonce without clearing the cookie (used before issuing a rotated session). */
+export async function revokeCurrentSessionNonce(): Promise<void> {
   try {
     const s = await secrets();
     const cookie = getCookie(COOKIE) ?? "";
@@ -216,12 +245,21 @@ export async function signOutDesk(): Promise<void> {
     if (s && check?.ok) {
       const { getSql } = await import("@/lib/db");
       const sql = await getSql();
-      await sql`create table if not exists revoked_sessions (nonce_hash text primary key, expires_at integer not null)`;
+      if (!revokedTableReady) {
+        await sql`create table if not exists revoked_sessions (nonce_hash text primary key, expires_at integer not null)`;
+        revokedTableReady = true;
+      }
       const { sha256Hex } = await import("@/lib/mcp/consumed.server");
       await sql`insert or ignore into revoked_sessions (nonce_hash, expires_at) values (${await sha256Hex(`desk:${check.nonce}`)}, ${check.expiresAt})`;
       await sql`delete from revoked_sessions where expires_at < ${Math.floor(Date.now() / 1000)}`.catch(() => undefined);
     }
-  } catch { /* still clear the browser cookie below */ }
+  } catch { /* best effort; sessions_valid_after still applies */ }
+}
+
+export async function signOutDesk(): Promise<void> {
+  // Revoke the presented session server-side first (SEC-005): a copied
+  // cookie stops working immediately, not at its 12-hour expiry.
+  await revokeCurrentSessionNonce();
   deleteCookie(COOKIE, { path: "/" });
 }
 

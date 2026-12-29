@@ -277,27 +277,9 @@ export async function authorize(request: Request): Promise<Response> {
     const signedIn = await deskSessionFromCookieHeader(request.headers.get("cookie"));
     return page(params, null, 200, signedIn);
   }
-  // t79 (SEC-002): a browser form POST always carries Origin; reject
-  // cross-origin submissions so a third-party page cannot drive this form.
-  const reqOrigin = request.headers.get("origin");
-  const fetchSite = request.headers.get("sec-fetch-site");
-  // CSRF guard: the consent form posts from this same origin. Reject a
-  // cross-site form post from a browser — signalled by a real Origin that
-  // disagrees with the request URL, or by Sec-Fetch-Site: cross-site.
-  // (Some browsers send "Origin: null" for same-origin form posts, and
-  // non-browser clients may send neither header; both still need the token.)
-  const originsMatch = (a: string, b: string): boolean => {
-    if (a === b) return true;
-    try {
-      const ua = new URL(a), ub = new URL(b);
-      const loop = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
-      return loop(ua.hostname) && loop(ub.hostname) && ua.port === ub.port;
-    } catch { return false; }
-  };
-  const crossOrigin =
-    fetchSite === "cross-site" ||
-    (reqOrigin !== null && reqOrigin !== "null" && !originsMatch(reqOrigin, new URL(request.url).origin));
-  if (crossOrigin) {
+  // t79 (SEC-002): reject cross-site, same-site sibling, and Origin: null form posts.
+  const { sameOriginRequest } = await import("@/lib/write-policy");
+  if (!sameOriginRequest(request)) {
     return new Response("Cross-origin authorization submissions are not accepted.", { status: 403, headers: noStore });
   }
   if (await limited(env, request, "oauth-approve")) return new Response("Too many attempts. Try again in a minute.", { status: 429, headers: noStore });

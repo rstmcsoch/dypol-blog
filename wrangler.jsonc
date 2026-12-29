@@ -36,7 +36,9 @@
   "ratelimits": [
     { "name": "SIGNIN_LIMITER", "namespace_id": "7301", "simple": { "limit": 5, "period": 60 } },
     // MCP endpoint + OAuth: 30 requests / 60 s per client IP (src/lib/mcp/http.server.ts).
-    { "name": "MCP_LIMITER", "namespace_id": "7303", "simple": { "limit": 30, "period": 60 } }
+    { "name": "MCP_LIMITER", "namespace_id": "7303", "simple": { "limit": 30, "period": 60 } },
+    // View counter: 1 count / 60 s per IP + slug (src/routes/api/views/$slug.ts).
+    { "name": "VIEW_LIMITER", "namespace_id": "7305", "simple": { "limit": 1, "period": 60 } }
   ],
   // `wrangler preview` (Workers Builds on non-production branches) uses these
   // instead, so previews can never read or write production content.
@@ -64,7 +66,8 @@
     ],
     "ratelimits": [
       { "name": "SIGNIN_LIMITER", "namespace_id": "7302", "simple": { "limit": 5, "period": 60 } },
-      { "name": "MCP_LIMITER", "namespace_id": "7304", "simple": { "limit": 30, "period": 60 } }
+      { "name": "MCP_LIMITER", "namespace_id": "7304", "simple": { "limit": 30, "period": 60 } },
+      { "name": "VIEW_LIMITER", "namespace_id": "7306", "simple": { "limit": 1, "period": 60 } }
     ]
   }
   // Secrets (set with `wrangler secret put`, never committed):

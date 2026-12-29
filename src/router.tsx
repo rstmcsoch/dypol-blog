@@ -1,6 +1,7 @@
 import { createBrowserHistory, createRouter } from "@tanstack/react-router";
 import { AppErrorComponent } from "@/lib/error-component";
 import { trackerHistoryWindow } from "@/lib/tracking/tracker-history";
+import { isAdminOrPreviewPath } from "@/lib/ads/cmp";
 import { routeTree } from "./routeTree.gen";
 
 /**
@@ -10,7 +11,7 @@ import { routeTree } from "./routeTree.gen";
  * Moving between the public site and /admin is always a full page load.
  */
 /** The admin desk and its draft previews: no analytics may see these URLs. */
-export const isAdminPath = (pathname: string) => /^\/(admin|preview)(\/|$)/.test(pathname);
+export const isAdminPath = isAdminOrPreviewPath;
 
 function trackerFriendlyHistory() {
   if (typeof window === "undefined") return undefined;

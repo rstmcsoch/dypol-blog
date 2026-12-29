@@ -5,8 +5,24 @@ import { checkHeadCode, parseHeadHtml, reactProps, type HeadNode } from "./head-
  * (start.ts) inserts the code verbatim right after <meta charset>; the root
  * shell renders matching hydration mirrors on the same pages only.
  */
+export function normalizePathname(raw: string): string {
+  let path = raw || "/";
+  try { path = decodeURIComponent(path); } catch { /* leave raw on malformed escape */ }
+  return path.replace(/\/{2,}/g, "/").toLowerCase();
+}
+
+/** Authenticated, preview, OAuth, API, login, and MCP paths: no public caching, CMP, ads, analytics, or push SDKs. */
+export function isPrivatePath(pathname: string): boolean {
+  return /^\/(admin|preview|oauth|api|auth|login|mcp)(\/|$)/.test(normalizePathname(pathname));
+}
+
+/** The admin desk and its draft previews: no analytics, isolated document reloads, detailed errors allowed. */
+export function isAdminOrPreviewPath(pathname: string): boolean {
+  return /^\/(admin|preview)(\/|$)/.test(normalizePathname(pathname));
+}
+
 export function isCmpPath(pathname: string): boolean {
-  return !/^\/(admin|preview|oauth|api|auth|login|mcp)(\/|$)/.test(pathname);
+  return !isPrivatePath(pathname);
 }
 
 /**

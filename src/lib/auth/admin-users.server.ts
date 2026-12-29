@@ -14,7 +14,7 @@
 import type { Sql } from "@/lib/db";
 import {
   decryptTotpSecret, generateRecoveryCodes, generateTotpSecret, hashPassword, hashRecoveryCode,
-  looksLikeRecoveryCode, totpMatchStep, verifyPassword, verifyTotp, TOTP_DIAGNOSE_STEPS,
+  looksLikeRecoveryCode, totpMatchStep, verifyPassword, TOTP_DIAGNOSE_STEPS, TOTP_WINDOW_STEPS,
 } from "./admin-credentials.ts";
 
 export interface AdminUserRow {
@@ -24,9 +24,13 @@ export interface AdminUserRow {
   totp_secret_enc: string | null;
   totp_pending_enc: string | null;
   totp_enabled: number;
+  sessions_valid_after?: number;
+  totp_last_step?: number | null;
   created_at: number;
   updated_at: number;
 }
+
+let adminColumnsReady = false;
 
 export async function ensureAdminTables(sql: Sql): Promise<void> {
   await sql`create table if not exists admin_users (
@@ -36,6 +40,8 @@ export async function ensureAdminTables(sql: Sql): Promise<void> {
     totp_secret_enc text,
     totp_pending_enc text,
     totp_enabled integer not null default 0,
+    sessions_valid_after integer not null default 0,
+    totp_last_step integer,
     created_at integer not null,
     updated_at integer not null
   )`;
@@ -47,6 +53,16 @@ export async function ensureAdminTables(sql: Sql): Promise<void> {
     created_at integer not null
   )`;
   await sql`create index if not exists idx_admin_recovery_user on admin_recovery_codes(user_id)`;
+  if (!adminColumnsReady) {
+    await sql`alter table admin_users add column sessions_valid_after integer not null default 0`.catch(() => undefined);
+    await sql`alter table admin_users add column totp_last_step integer`.catch(() => undefined);
+    adminColumnsReady = true;
+  }
+}
+
+export async function getSessionsValidAfter(sql: Sql): Promise<number> {
+  const rows = await sql<{ v: number | null }>`select max(sessions_valid_after) as v from admin_users`.catch(() => []);
+  return Number(rows[0]?.v ?? 0) || 0;
 }
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -138,10 +154,14 @@ export async function confirmTotp(sql: Sql, keyMaterial: string, user: AdminUser
   if (!user.totp_pending_enc) return { status: "no-pending", matchedStep: null };
   const secret = await decryptTotpSecret(keyMaterial, user.totp_pending_enc);
   if (!secret) return { status: "decrypt-failed", matchedStep: null };
-  if (!(await verifyTotp(secret, code))) {
-    return { status: "code-mismatch", matchedStep: await totpMatchStep(secret, code, Math.floor(Date.now() / 1000), TOTP_DIAGNOSE_STEPS) };
+  const now = nowSeconds();
+  const matched = await totpMatchStep(secret, code, now, TOTP_WINDOW_STEPS);
+  if (matched === null) {
+    return { status: "code-mismatch", matchedStep: await totpMatchStep(secret, code, now, TOTP_DIAGNOSE_STEPS) };
   }
-  await sql`update admin_users set totp_secret_enc = totp_pending_enc, totp_pending_enc = null, totp_enabled = 1, updated_at = ${nowSeconds()} where id = ${user.id}`;
+  const absStep = Math.floor(now / 30) + matched;
+  const isReset = user.totp_enabled === 1;
+  await sql`update admin_users set totp_secret_enc = totp_pending_enc, totp_pending_enc = null, totp_enabled = 1, totp_last_step = ${absStep}, sessions_valid_after = ${isReset ? now : (user.sessions_valid_after ?? 0)}, updated_at = ${now} where id = ${user.id}`;
   return { status: "ok", matchedStep: 0 };
 }
 
@@ -173,16 +193,29 @@ export async function consumeRecoveryCode(sql: Sql, userId: number, code: string
 
 /**
  * Second-factor check for login and for sensitive Security-page changes.
- * Accepts a TOTP code, or a recovery code (consumed on success). Recovery
- * still works when the TOTP secret can't be decrypted (rotated secrets).
+ * Accepts a TOTP code (rejecting replayed time steps atomically), or a
+ * single-use recovery code.
  */
 export async function checkSecondFactor(sql: Sql, keyMaterial: string, user: AdminUserRow, code: string): Promise<"totp" | "recovery" | null> {
   const secret = user.totp_secret_enc ? await decryptTotpSecret(keyMaterial, user.totp_secret_enc) : null;
-  if (secret && (await verifyTotp(secret, code))) return "totp";
+  if (secret) {
+    const now = nowSeconds();
+    const offset = await totpMatchStep(secret, code, now, TOTP_WINDOW_STEPS);
+    if (offset !== null) {
+      const absStep = Math.floor(now / 30) + offset;
+      const claimed = await sql<{ id: number }>`update admin_users set totp_last_step = ${absStep} where id = ${user.id} and (totp_last_step is null or totp_last_step < ${absStep}) returning id`.catch(async () => {
+        // Pre-migration fallback if totp_last_step column could not be added.
+        return [{ id: user.id }];
+      });
+      if (claimed.length > 0) return "totp";
+      return null;
+    }
+  }
   if (await consumeRecoveryCode(sql, user.id, code)) return "recovery";
   return null;
 }
 
 export async function updatePassword(sql: Sql, userId: number, newPassword: string): Promise<void> {
-  await sql`update admin_users set password_hash = ${await hashPassword(newPassword)}, updated_at = ${nowSeconds()} where id = ${userId}`;
+  const now = nowSeconds();
+  await sql`update admin_users set password_hash = ${await hashPassword(newPassword)}, sessions_valid_after = ${now}, updated_at = ${now} where id = ${userId}`;
 }

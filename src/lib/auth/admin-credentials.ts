@@ -264,13 +264,23 @@ export async function issueChallenge(key: string, userId: number, now = Math.flo
   return `${body}.${await hmacHex(`${key}|2fa-challenge`, body)}`;
 }
 
-export async function verifyChallenge(key: string, value: string, now = Math.floor(Date.now() / 1000)): Promise<{ ok: true; userId: number } | { ok: false }> {
+export async function verifyChallengeDetails(
+  key: string,
+  value: string,
+  now = Math.floor(Date.now() / 1000),
+): Promise<{ ok: true; userId: number; nonce: string; expiresAt: number } | { ok: false }> {
   const parts = value.split(".");
   if (parts.length !== 5 || parts[0] !== "c1") return { ok: false };
   const [, userText, expText, nonce, mac] = parts;
   if (!/^\d{1,9}$/.test(userText) || !/^\d{1,12}$/.test(expText) || !/^[0-9a-f]{32}$/.test(nonce) || !/^[0-9a-f]{64}$/.test(mac)) return { ok: false };
   const expected = await hmacHex(`${key}|2fa-challenge`, `c1.${userText}.${expText}.${nonce}`);
   if (!constantTimeEqual(mac, expected)) return { ok: false };
-  if (Number(expText) <= now) return { ok: false };
-  return { ok: true, userId: Number(userText) };
+  const expiresAt = Number(expText);
+  if (expiresAt <= now) return { ok: false };
+  return { ok: true, userId: Number(userText), nonce, expiresAt };
+}
+
+export async function verifyChallenge(key: string, value: string, now = Math.floor(Date.now() / 1000)): Promise<{ ok: true; userId: number } | { ok: false }> {
+  const res = await verifyChallengeDetails(key, value, now);
+  return res.ok ? { ok: true, userId: res.userId } : { ok: false };
 }

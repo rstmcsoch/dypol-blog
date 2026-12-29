@@ -1,6 +1,6 @@
 import { createMiddleware, createStart } from "@tanstack/react-start";
 import { workerEnv } from "@/lib/cf-env.server";
-import { compactHeadBlock, headBlock, isCmpPath } from "@/lib/ads/cmp";
+import { compactHeadBlock, headBlock, isCmpPath, isPrivatePath } from "@/lib/ads/cmp";
 
 /**
  * t79 (SEC-008): baseline security headers on every HTML response.
@@ -42,15 +42,16 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
       const media = env.MEDIA as { get?: (key: string) => Promise<{ body: ReadableStream; httpMetadata?: { contentType?: string } } | null> } | undefined;
       const obj = media?.get ? await media.get(`_photolab/${file}`) : null;
       if (obj) {
+        const isPage = file === "page.html";
         const headers = new Headers();
-        headers.set("content-type", path === "/photolab" ? "text/html; charset=utf-8" : obj.httpMetadata?.contentType || "image/jpeg");
-        headers.set("cache-control", path === "/photolab" ? "public, max-age=300" : "public, max-age=86400");
+        headers.set("content-type", isPage ? "text/html; charset=utf-8" : obj.httpMetadata?.contentType || "image/jpeg");
+        headers.set("cache-control", isPage ? "public, max-age=300" : "public, max-age=86400");
         headers.set("strict-transport-security", "max-age=31536000");
         headers.set("x-content-type-options", "nosniff");
         headers.set("referrer-policy", "strict-origin-when-cross-origin");
         headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
         headers.set("content-security-policy", BASE_CSP);
-        if (path === "/photolab") headers.set("x-frame-options", "SAMEORIGIN");
+        if (isPage) headers.set("x-frame-options", "SAMEORIGIN");
         return new Response(request.method === "HEAD" ? null : obj.body, { headers });
       }
     }
@@ -111,8 +112,7 @@ const securityHeaders = createMiddleware().server(async ({ request, pathname, ne
     // Admin, preview and auth pages must never be cached. Public pages get a
     // short shared cache so they stay fast while settings changes still show
     // within about a minute.
-    const privatePath = /^\/(admin|preview|oauth|api|auth|login)(\/|$)/.test(reqUrl.pathname);
-    if (privatePath) headers.set("cache-control", "no-store");
+    if (isPrivatePath(reqUrl.pathname)) headers.set("cache-control", "no-store");
     else if (!headers.has("cache-control")) {
       headers.set("cache-control", "public, max-age=60, s-maxage=60, stale-while-revalidate=300");
       if (geoConsent) headers.append("vary", "CF-IPCountry");
